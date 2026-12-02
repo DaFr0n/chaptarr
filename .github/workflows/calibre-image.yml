@@ -1,0 +1,94 @@
+name: Calibre Image
+
+# Builds this fork's Docker image, starts it to check it works, then publishes it to
+# ghcr.io/<owner>/chaptarr:calibre-integration (plus a commit tag for rollback),
+# so Unraid can pull and update it like any other image.
+# Kept separate from upstream's workflows so syncing from Chaptarr never conflicts.
+# The full test suite is the "Build Chaptarr" workflow (run it on demand).
+
+on:
+  push:
+    branches: [ calibre-integration ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: calibre-image-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.ref_name == 'calibre-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+    - name: Image names
+      id: names
+      run: |
+        repo="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+        image="ghcr.io/${repo}/chaptarr"
+        echo "image=${image}" >> "$GITHUB_OUTPUT"
+        echo "branch_tag=${image}:${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+        echo "sha_tag=${image}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+    - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+    - name: Build image
+      uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
+      with:
+        context: .
+        file: Dockerfile.build
+        platforms: linux/amd64
+        load: true
+        push: false
+        tags: |
+          ${{ steps.names.outputs.branch_tag }}
+          ${{ steps.names.outputs.sha_tag }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          org.opencontainers.image.description=Chaptarr with Calibre Content Server integration
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Smoke test - start the container as Unraid does
+      env:
+        IMAGE: ${{ steps.names.outputs.branch_tag }}
+      run: |
+        mkdir -p /tmp/chaptarr-config
+        sudo chown -R 99:100 /tmp/chaptarr-config
+        docker run -d --name chaptarr -p 127.0.0.1:8789:8789 \
+          -e PUID=99 -e PGID=100 -v /tmp/chaptarr-config:/config "$IMAGE"
+        ok=""
+        for i in $(seq 1 90); do
+          if curl -fsS http://127.0.0.1:8789/ping >/dev/null 2>&1; then ok=1; break; fi
+          if [ "$(docker inspect -f '{{.State.Running}}' chaptarr)" != "true" ]; then break; fi
+          sleep 2
+        done
+        docker logs chaptarr 2>&1 | tail -60
+        if [ -z "$ok" ]; then echo "Chaptarr did not answer on /ping"; exit 1; fi
+        if docker logs chaptarr 2>&1 | grep -E "^\[Fatal\]|Unhandled exception"; then
+          echo "Chaptarr logged a fatal error while starting"; exit 1
+        fi
+        curl -fsS http://127.0.0.1:8789/ping
+        docker rm -f chaptarr
+
+    - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Publish image
+      run: |
+        docker push "${{ steps.names.outputs.sha_tag }}"
+        docker push "${{ steps.names.outputs.branch_tag }}"
+        echo "Published ${{ steps.names.outputs.branch_tag }} and ${{ steps.names.outputs.sha_tag }}" >> "$GITHUB_STEP_SUMMARY"
