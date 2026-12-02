@@ -80,7 +80,9 @@ namespace NzbDrone.Core.Books.Calibre
         {
             _logger.Trace($"Importing to calibre: {file.Path} calibre id: {file.CalibreId}");
 
-            if (file.CalibreId == 0)
+            var isNewCalibreBook = file.CalibreId == 0;
+
+            if (isNewCalibreBook)
             {
                 var import = AddBook(file, settings);
                 file.CalibreId = import.Id;
@@ -90,7 +92,9 @@ namespace NzbDrone.Core.Books.Calibre
                 AddFormat(file, settings);
             }
 
-            SetFields(file, settings, true, _configService.EmbedMetadata);
+            // A new Calibre book always gets Chaptarr's tags. An upgrade adding a format to an
+            // existing book keeps Calibre's tags when the library is set to tag only once.
+            SetFields(file, settings, true, _configService.EmbedMetadata, includeTags: isNewCalibreBook || !settings.SetTagsOnAddOnly);
 
             if (settings.OutputFormat.IsNotNullOrWhiteSpace())
             {
@@ -211,6 +215,11 @@ namespace NzbDrone.Core.Books.Calibre
 
         public void SetFields(BookFile file, CalibreSettings settings, bool updateCover = true, bool embed = false)
         {
+            SetFields(file, settings, updateCover, embed, includeTags: !settings.SetTagsOnAddOnly);
+        }
+
+        private void SetFields(BookFile file, CalibreSettings settings, bool updateCover, bool embed, bool includeTags)
+        {
             var edition = file.Edition;
             var book = edition.Book;
             var serieslink = BookSeries.Select(book);
@@ -225,7 +234,7 @@ namespace NzbDrone.Core.Books.Calibre
 
             _logger.Trace("Book: {0} Series: {1}, Position: {2}", book, series?.Title, seriesIndex);
 
-            var cover = edition.Images.FirstOrDefault(x => x.CoverType == MediaCoverTypes.Cover);
+            var cover = edition.Images?.FirstOrDefault(x => x.CoverType == MediaCoverTypes.Cover);
             string image = null;
             if (cover != null)
             {
@@ -242,7 +251,7 @@ namespace NzbDrone.Core.Books.Calibre
             }
 
             var textInfo = CultureInfo.InvariantCulture.TextInfo;
-            var genres = book.Genres.Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
+            var genres = (book.Genres ?? new List<string>()).Where(x => x.IsNotNullOrWhiteSpace()).Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
 
             var payload = new CalibreChangesPayload
             {
@@ -255,9 +264,10 @@ namespace NzbDrone.Core.Books.Calibre
                     PubDate = book.ReleaseDate,
                     Publisher = edition.Publisher,
                     Languages = edition.Language.CanonicalizeLanguage(),
-                    Tags = genres,
+                    // Null is omitted from the payload, so Calibre keeps its existing tags.
+                    Tags = includeTags ? genres : null,
                     Comments = edition.Overview,
-                    Rating = (int)(edition.Ratings.Value * 2),
+                    Rating = (int)((edition.Ratings?.Value ?? 0) * 2),
                     Identifiers = new Dictionary<string, string>
                     {
                         { "isbn", edition.Isbn13 },

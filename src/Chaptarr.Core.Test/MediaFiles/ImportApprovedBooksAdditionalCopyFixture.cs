@@ -198,6 +198,12 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             public bool CompleteImportReplicas(BookFile bookFile, LocalBook localBook) => false;
 
+            public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile)
+            {
+            }
+
+            public bool RollbackCalibreImport(LocalBook localBook) => false;
+
             public string GetImportDestinationPath(BookFile bookFile, LocalBook localBook)
             {
                 PreviewCalls++;

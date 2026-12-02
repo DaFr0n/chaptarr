@@ -149,6 +149,12 @@ namespace Chaptarr.Core.Test.MediaFiles
             public BookFile CopyBookFile(BookFile bookFile, NzbDrone.Core.Parser.Model.LocalBook localBook) => throw new NotImplementedException();
             public string GetImportDestinationPath(BookFile bookFile, NzbDrone.Core.Parser.Model.LocalBook localBook) => throw new NotImplementedException();
             public bool CompleteImportReplicas(BookFile bookFile, NzbDrone.Core.Parser.Model.LocalBook localBook) => false;
+
+            public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile)
+            {
+            }
+
+            public bool RollbackCalibreImport(NzbDrone.Core.Parser.Model.LocalBook localBook) => false;
         }
 
         private class ThrowingProxy<T> : DispatchProxy where T : class

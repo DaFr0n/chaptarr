@@ -196,7 +196,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 DispatchProxy.Create<IEventAggregator, ThrowingProxy<IEventAggregator>>(),
                 DispatchProxy.Create<IConfigService, ThrowingProxy<IConfigService>>(),
                 DispatchProxy.Create<IFileMutationSafetyService, ThrowingProxy<IFileMutationSafetyService>>(),
-                LogManager.GetCurrentClassLogger());
+                LogManager.GetCurrentClassLogger(), null, null);
         }
 
         [Test]
@@ -498,7 +498,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 DispatchProxy.Create<IEventAggregator, ThrowingProxy<IEventAggregator>>(),
                 DispatchProxy.Create<IConfigService, ThrowingProxy<IConfigService>>(),
                 DispatchProxy.Create<IFileMutationSafetyService, ThrowingProxy<IFileMutationSafetyService>>(),
-                LogManager.GetCurrentClassLogger());
+                LogManager.GetCurrentClassLogger(), null, null);
 
             var author = new Author
             {
@@ -545,7 +545,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 DispatchProxy.Create<IEventAggregator, ThrowingProxy<IEventAggregator>>(),
                 DispatchProxy.Create<IConfigService, ThrowingProxy<IConfigService>>(),
                 DispatchProxy.Create<IFileMutationSafetyService, ThrowingProxy<IFileMutationSafetyService>>(),
-                LogManager.GetCurrentClassLogger());
+                LogManager.GetCurrentClassLogger(), null, null);
 
             var author = new Author
             {

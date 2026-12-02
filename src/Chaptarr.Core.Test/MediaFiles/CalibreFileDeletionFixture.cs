@@ -81,6 +81,73 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
             finally { Directory.Delete(directory, true); }
         }
+        [TestCase(false, new[] { "EPUB", "AZW3" })]
+        [TestCase(true, new[] { "EPUB" })]
+        public void converted_formats_are_removed_with_the_last_tracked_format(bool otherFormatTracked, string[] expected)
+        {
+            var directory = Directory.CreateTempSubdirectory("chaptarr-calibre-converted-").FullName;
+            try
+            {
+                // "epub" is the imported format; AZW3 was created by Convert To Format.
+                var root = new RootFolder
+                {
+                    Path = directory, IsCalibreLibrary = true,
+                    CalibreSettings = new CalibreSettings { OutputFormat = "azw3, epub" }
+                };
+                var selected = new BookFile { Id = 1, Path = Path.Combine(directory, "Dune.epub"), CalibreId = 42 };
+                File.WriteAllText(selected.Path, "epub");
+                var tracked = new List<BookFile> { selected };
+                if (otherFormatTracked)
+                {
+                    tracked.Add(new BookFile { Id = 3, Path = Path.Combine(directory, "Dune.mobi"), CalibreId = 42 });
+                }
+
+                var removed = new List<string>();
+                var calibre = Proxy<ICalibreProxy>((m, a) =>
+                {
+                    switch (m.Name)
+                    {
+                        case nameof(ICalibreProxy.GetBook):
+                            return new CalibreBook
+                            {
+                                Id = 42,
+                                Formats = new Dictionary<string, CalibreBookFormat>
+                                {
+                                    { "epub", new CalibreBookFormat() }, { "azw3", new CalibreBookFormat() }, { "mobi", new CalibreBookFormat() }
+                                }
+                            };
+                        case nameof(ICalibreProxy.RemoveFormats):
+                            Assert.That(a[0], Is.EqualTo(42));
+                            removed.AddRange((IEnumerable<string>)a[1]);
+                            return null;
+                        default:
+                            throw new AssertionException($"Never {m.Name} on Calibre");
+                    }
+                });
+                var service = new MediaFileDeletionService(
+                    Proxy<IDiskProvider>((m, a) => m.Name switch
+                    {
+                        nameof(IDiskProvider.FileExistsCanonical) => File.Exists((string)a[0]),
+                        nameof(IDiskProvider.FolderExists) => Directory.Exists((string)a[0]),
+                        nameof(IDiskProvider.FolderEmpty) => false,
+                        nameof(IDiskProvider.GetDirectories) => new[] { Path.Combine(directory, "author") },
+                        _ => throw new AssertionException(m.Name)
+                    }),
+                    Proxy<IRecycleBinProvider>((m, a) => throw new AssertionException("Never delete Calibre bytes directly")),
+                    Proxy<IMediaFileService>((m, a) => m.Name == nameof(IMediaFileService.GetFilesWithBasePath) ? tracked : null),
+                    null, Proxy<IConfigService>((m, a) => false),
+                    Proxy<IEventAggregator>((m, a) => null),
+                    Proxy<IRootFolderService>((m, a) => m.Name == nameof(IRootFolderService.All) ? new List<RootFolder> { root } : root),
+                    calibre, LogManager.GetCurrentClassLogger(), null, null,
+                    Proxy<IMetadataFileService>((m, a) => null), Proxy<IOtherExtraFileService>((m, a) => null));
+
+                service.DeleteTrackFile(selected);
+
+                Assert.That(removed, Is.EquivalentTo(expected));
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void all_calibre_groups_are_validated_before_deletion_and_owned_replicas_are_removed(bool invalidLastGroup)

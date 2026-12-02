@@ -3613,6 +3613,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             {
                 foreach (var (oldFile, backupPath) in commit.StagedReplacements)
                 {
+                    // Calibre keeps a stale format entry unless the replaced format is removed there too.
+                    if (oldFile?.CalibreId > 0)
+                    {
+                        _bookFileMover.RemoveReplacedCalibreFormat(oldFile, commit.BookFile);
+                    }
+
                     try
                     {
                         if (!File.Exists(backupPath))
@@ -3690,6 +3696,15 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         {
             if (pendingFileCommit == null || pendingFileCommit.DatabaseCommitted)
             {
+                return;
+            }
+
+            if (pendingFileCommit.LocalBook?.CalibreImport != null)
+            {
+                // Calibre owns the stored file: undo through Calibre instead of moving it on disk,
+                // which would leave Calibre pointing at a missing file and duplicate the book on retry.
+                _bookFileMover.RollbackCalibreImport(pendingFileCommit.LocalBook);
+                RollbackStagedReplacements(pendingFileCommit.StagedReplacements);
                 return;
             }
 

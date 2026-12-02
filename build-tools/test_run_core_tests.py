@@ -106,6 +106,28 @@ class CoreRunnerTests(unittest.TestCase):
             with self.subTest(results=results), self.assertRaises(ValueError):
                 runner.verify_coverage(fixtures, results)
 
+    def test_failed_results_report_their_error_message(self):
+        trx = """<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="1" testName="passes" outcome="Passed" duration="00:00:01.5" />
+    <UnitTestResult testId="2" testName="breaks" outcome="Failed" duration="00:00:00.2">
+      <Output><ErrorInfo><Message>Expected 1 but was 2</Message></ErrorInfo></Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest id="1"><TestMethod className="Chaptarr.A" /></UnitTest>
+    <UnitTest id="2"><TestMethod className="Chaptarr.B" /></UnitTest>
+  </TestDefinitions>
+</TestRun>"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.trx"
+            path.write_text(trx, encoding="utf-8")
+            results = runner.read_results(path)
+
+        self.assertEqual([case["error"] for case in results], ["", "Expected 1 but was 2"])
+        self.assertEqual(runner.failure_lines(results), ["  FAILED Chaptarr.B.breaks: Expected 1 but was 2"])
+        self.assertEqual(runner.failure_lines(results, limit=8), ["  FAILED Chaptarr.B.breaks: Expected"])
+
     def test_supplementary_characters_use_the_same_test_identity_as_trx(self):
         self.assertEqual(runner.result_name('title("𝟚")'), 'title("\\ud835\\udfda")')
         self.assertEqual(runner.result_name('title("\\ud835\\udfda")'), 'title("\\ud835\\udfda")')

@@ -67,8 +67,15 @@ def read_results(path):
         hours, minutes, seconds = test.get("duration", "00:00:00").split(":")
         results.append({"fixture": definitions[test.get("testId")], "name": result_name(test.get("testName")),
                         "outcome": test.get("outcome"), "seconds": int(hours) * 3600 + int(minutes) * 60 + float(seconds),
-                        "reason": test.findtext("t:Output/t:StdOut", default="", namespaces=TRX)})
+                        "reason": test.findtext("t:Output/t:StdOut", default="", namespaces=TRX),
+                        "error": test.findtext("t:Output/t:ErrorInfo/t:Message", default="", namespaces=TRX)})
     return results
+
+
+def failure_lines(results, limit=2000):
+    # Failed test names and messages, so CI logs say what failed without downloading the TRX.
+    return [f"  FAILED {case['fixture']}.{case['name']}: {case.get('error', '')[:limit]}"
+            for case in results if case["outcome"] == "Failed"]
 
 
 def partition(fixtures, workers, timings=None):
@@ -262,6 +269,8 @@ def main():
                     result["coverageError"] = str(error)
                 write_json(shard_output / "summary.json", result)
                 print(f"Shard {index}: {result['seconds']:.1f}s, {dict(collections.Counter(case['outcome'] for case in results))}, exit {result['exitCode']}", flush=True)
+                for line in failure_lines(results):
+                    print(line, flush=True)
                 return result, results
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:

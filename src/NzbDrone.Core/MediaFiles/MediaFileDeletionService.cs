@@ -182,7 +182,7 @@ namespace NzbDrone.Core.MediaFiles
                 }
                 else
                 {
-                    DeleteCalibreFormats(GetCalibreFormats(new[] { bookFile }), rootFolder.CalibreSettings);
+                    DeleteCalibreFormats(GetCalibreFormats(new[] { bookFile }), rootFolder);
                 }
             }
             catch (Exception e)
@@ -212,11 +212,57 @@ namespace NzbDrone.Core.MediaFiles
             }).ToArray();
         }
 
-        private void DeleteCalibreFormats(IEnumerable<(int BookId, string[] Formats)> books, CalibreSettings settings)
+        private void DeleteCalibreFormats(IEnumerable<(int BookId, string[] Formats)> books, RootFolder rootFolder)
         {
-            foreach (var book in books)
+            var settings = rootFolder.CalibreSettings;
+            var bookList = books.ToList();
+            var convertedFormats = (settings.OutputFormat ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => x.TrimStart('.').ToUpperInvariant())
+                .Distinct()
+                .ToList();
+
+            // Files Chaptarr still tracks in this library, loaded once for the whole batch.
+            var trackedFiles = convertedFormats.Any()
+                ? _mediaFileService.GetFilesWithBasePath(rootFolder.Path).Where(x => x.CalibreId > 0).ToList()
+                : new List<BookFile>();
+
+            foreach (var book in bookList)
             {
-                _calibre.RemoveFormats(book.BookId, book.Formats, settings);
+                var formats = book.Formats.ToList();
+                formats.AddRange(GetConvertedFormatsToRemove(book.BookId, book.Formats, convertedFormats, trackedFiles, settings));
+                _calibre.RemoveFormats(book.BookId, formats, settings);
+            }
+        }
+
+        // Formats created by "Convert To Format" belong to the file they were converted from. Once the
+        // last format Chaptarr tracks for a Calibre book is removed, remove those conversions too so
+        // Calibre is not left holding orphaned copies. Formats Chaptarr still tracks are never touched.
+        private IEnumerable<string> GetConvertedFormatsToRemove(int calibreId, string[] removing, List<string> convertedFormats,
+            List<BookFile> trackedFiles, CalibreSettings settings)
+        {
+            var candidates = convertedFormats.Except(removing, StringComparer.OrdinalIgnoreCase).ToList();
+            if (!candidates.Any())
+            {
+                return Enumerable.Empty<string>();
+            }
+
+            var stillTracked = trackedFiles.Any(x => x.CalibreId == calibreId &&
+                !removing.Contains(Path.GetExtension(x.Path).TrimStart('.'), StringComparer.OrdinalIgnoreCase));
+            if (stillTracked)
+            {
+                return Enumerable.Empty<string>();
+            }
+
+            try
+            {
+                var present = _calibre.GetBook(calibreId, settings)?.Formats?.Keys ?? Enumerable.Empty<string>();
+                return candidates.Where(x => present.Contains(x, StringComparer.OrdinalIgnoreCase)).ToList();
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "Could not read Calibre book {0}; keeping its converted formats", calibreId);
+                return Enumerable.Empty<string>();
             }
         }
 
@@ -766,7 +812,7 @@ namespace NzbDrone.Core.MediaFiles
             {
                 if (group.Formats != null)
                 {
-                    DeleteCalibreFormats(group.Formats, group.Root.CalibreSettings);
+                    DeleteCalibreFormats(group.Formats, group.Root);
                 }
 
                 foreach (var file in group.Files)

@@ -192,9 +192,22 @@ namespace NzbDrone.Core.RootFolders
         {
             VerifyRootFolder(rootFolder);
 
+            var wasCalibreLibrary = rootFolder.Id > 0 && _rootFolderRepository.Get(rootFolder.Id)?.IsCalibreLibrary == true;
+
             _rootFolderRepository.Update(rootFolder);
 
             GetDetails(rootFolder);
+
+            // Existing files only gain their Calibre ids when the library is rescanned.
+            if (rootFolder.IsCalibreLibrary && !wasCalibreLibrary)
+            {
+                _commandQueueManager.Push(new RescanFoldersCommand(new List<string> { rootFolder.Path }, FilterFilesType.None, null, true));
+            }
+            else if (wasCalibreLibrary && !rootFolder.IsCalibreLibrary)
+            {
+                // Files keep their Calibre ids otherwise, which would block renaming and organizing.
+                _commandQueueManager.Push(new ClearCalibreIdsCommand(rootFolder.Path));
+            }
 
             return rootFolder;
         }

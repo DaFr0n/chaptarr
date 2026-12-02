@@ -234,7 +234,8 @@ namespace NzbDrone.Core.MediaFiles
         {
             var calibreFiles = files.Where(x => x.CalibreId > 0).OrderBy(x => x.Edition.Title).ToList();
 
-            var rootFolderPairs = calibreFiles.Select(x => Tuple.Create(x, _rootFolderService.GetBestRootFolder(x.Path)));
+            var rootFolderPairs = calibreFiles.Select(x => Tuple.Create(x, _rootFolderService.GetBestRootFolder(x.Path))).ToList();
+            var rootFolderByFile = rootFolderPairs.ToDictionary(x => x.Item1, x => x.Item2);
 
             var rootFolderGroups = rootFolderPairs.GroupBy(x => x.Item2.Path);
 
@@ -286,6 +287,12 @@ namespace NzbDrone.Core.MediaFiles
                     Series = series?.Title,
                     Position = seriesIndex
                 };
+
+                // Tags are not rewritten for libraries that only set them when the book is added.
+                if (rootFolderByFile[file]?.CalibreSettings?.SetTagsOnAddOnly == true)
+                {
+                    newTags.Tags = oldTags.Tags;
+                }
 
                 var diff = oldTags.Diff(newTags);
 

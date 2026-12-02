@@ -9,6 +9,7 @@ using NzbDrone.Common.EnsureThat;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.MediaFiles.BookImport;
 using NzbDrone.Core.MediaFiles.Events;
@@ -27,6 +28,8 @@ namespace NzbDrone.Core.MediaFiles
         BookFile CopyBookFile(BookFile bookFile, LocalBook localBook);
         string GetImportDestinationPath(BookFile bookFile, LocalBook localBook);
         bool CompleteImportReplicas(BookFile bookFile, LocalBook localBook);
+        void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile);
+        bool RollbackCalibreImport(LocalBook localBook);
     }
 
     public sealed class BookFileMovePlan
@@ -65,6 +68,8 @@ namespace NzbDrone.Core.MediaFiles
         private readonly IEventAggregator _eventAggregator;
         private readonly IConfigService _configService;
         private readonly IFileMutationSafetyService _fileMutationSafetyService;
+        private readonly IRootFolderService _rootFolderService;
+        private readonly ICalibreProxy _calibre;
         private readonly Logger _logger;
 
         public BookFileMovingService(IEditionService editionService,
@@ -81,8 +86,12 @@ namespace NzbDrone.Core.MediaFiles
                                       IEventAggregator eventAggregator,
                                       IConfigService configService,
                                       IFileMutationSafetyService fileMutationSafetyService,
-                                      Logger logger)
+                                      Logger logger,
+                                      IRootFolderService rootFolderService,
+                                      ICalibreProxy calibre)
         {
+            _rootFolderService = rootFolderService;
+            _calibre = calibre;
             _editionService = editionService;
             _updateBookFileService = updateBookFileService;
             _buildFileNames = buildFileNames;
@@ -127,6 +136,12 @@ namespace NzbDrone.Core.MediaFiles
             if (rootFolderPath.IsNullOrWhiteSpace())
             {
                 return BookFileMovePlan.Skipped("No root folder is configured for this media type.");
+            }
+
+            // Calibre owns the layout of its library; never move its files on disk.
+            if (bookFile.CalibreId > 0 || GetCalibreRootFolder(author, bookFile) != null)
+            {
+                return BookFileMovePlan.Skipped("Files in a Calibre library are organized by Calibre.");
             }
 
             // The configured root chooses the destination; a tracked source may live elsewhere.
@@ -227,6 +242,12 @@ namespace NzbDrone.Core.MediaFiles
 
         public BookFile MoveBookFile(BookFile bookFile, LocalBook localBook)
         {
+            var calibreRoot = GetCalibreRootFolder(localBook.Author, bookFile);
+            if (calibreRoot != null)
+            {
+                return ImportToCalibre(bookFile, localBook, calibreRoot, deleteSource: true);
+            }
+
             var filePath = GetImportDestinationPath(bookFile, localBook, out var replicaPaths);
 
             if (replicaPaths != null)
@@ -252,6 +273,12 @@ namespace NzbDrone.Core.MediaFiles
 
         public BookFile CopyBookFile(BookFile bookFile, LocalBook localBook)
         {
+            var calibreRoot = GetCalibreRootFolder(localBook.Author, bookFile);
+            if (calibreRoot != null)
+            {
+                return ImportToCalibre(bookFile, localBook, calibreRoot, deleteSource: false);
+            }
+
             var filePath = GetImportDestinationPath(bookFile, localBook, out var replicaPaths);
 
             if (replicaPaths != null)
@@ -314,6 +341,244 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             return filePath;
+        }
+
+        private RootFolder GetCalibreRootFolder(Author author, BookFile bookFile)
+        {
+            if (_rootFolderService == null || _calibre == null || author == null || bookFile?.Quality?.Quality == null)
+            {
+                return null;
+            }
+
+            // Only ebooks go to Calibre; audiobooks always use the normal disk transfer.
+            var extension = Path.GetExtension(bookFile.Path);
+            if (extension.IsNullOrWhiteSpace() || !MediaFileExtensions.TextExtensions.Contains(extension.ToLowerInvariant()))
+            {
+                return null;
+            }
+
+            var rootFolderPath = author.GetRootFolderForQuality(bookFile.Quality.Quality);
+            if (rootFolderPath.IsNullOrWhiteSpace())
+            {
+                return null;
+            }
+
+            var rootFolder = _rootFolderService.GetBestRootFolder(rootFolderPath);
+            return rootFolder?.IsCalibreLibrary == true ? rootFolder : null;
+        }
+
+        private BookFile ImportToCalibre(BookFile bookFile, LocalBook localBook, RootFolder rootFolder, bool deleteSource)
+        {
+            if (rootFolder.CalibreSettings == null)
+            {
+                throw new CalibreException($"Root folder '{rootFolder.Path}' is marked as a Calibre library but has no Calibre connection settings.");
+            }
+
+            var sourcePath = bookFile.Path;
+            if (!_diskProvider.FileExists(sourcePath))
+            {
+                throw new FileNotFoundException("Book file path does not exist", sourcePath);
+            }
+
+            // A file that already lives inside the library and is known to Calibre needs no upload;
+            // uploading it again would create a duplicate Calibre entry.
+            if (bookFile.CalibreId > 0 && rootFolder.Path.IsParentPath(sourcePath))
+            {
+                _logger.Debug("Book file is already in Calibre library {0} as id {1}: {2}", rootFolder.Path, bookFile.CalibreId, sourcePath);
+                return bookFile;
+            }
+
+            // CalibreProxy.SetFields reads the author, edition and book from the file.
+            bookFile.Author ??= localBook.Author;
+            bookFile.Edition ??= localBook.Edition;
+            if (bookFile.Edition != null && bookFile.Edition.Book == null)
+            {
+                bookFile.Edition.Book = localBook.Book;
+            }
+
+            if (bookFile.Author == null || bookFile.Edition?.Book == null)
+            {
+                throw new CalibreException($"Cannot add '{sourcePath}' to Calibre because its author or book details are missing.");
+            }
+
+            _logger.Info("Adding book file to Calibre library '{0}': {1}", rootFolder.Path, sourcePath);
+
+            var importedFormat = Path.GetExtension(sourcePath).TrimStart('.');
+            var originalCalibreId = bookFile.CalibreId;
+            var undo = new CalibreImportUndo
+            {
+                Settings = rootFolder.CalibreSettings,
+                CalibreId = originalCalibreId,
+                CreatedBook = originalCalibreId <= 0,
+                SourcePath = sourcePath
+            };
+
+            if (!undo.CreatedBook)
+            {
+                // Only a format this import adds may be removed again; an existing one is replaced in place.
+                var existingBook = _calibre.GetBook(originalCalibreId, rootFolder.CalibreSettings);
+                var formatExisted = existingBook?.Formats?.Keys.Any(x => x.Equals(importedFormat, StringComparison.OrdinalIgnoreCase)) == true;
+                undo.AddedFormat = formatExisted ? null : importedFormat.ToUpperInvariant();
+            }
+
+            var importingFile = bookFile;
+            try
+            {
+                bookFile = _calibre.AddAndConvert(bookFile, rootFolder.CalibreSettings);
+                undo.CalibreId = bookFile.CalibreId;
+
+                // SetFields tracks the library's original (oldest) format. When a new format was added to
+                // an existing Calibre book, point the tracked file at the format this import added.
+                var calibreBook = _calibre.GetBook(bookFile.CalibreId, rootFolder.CalibreSettings);
+                var importedPath = calibreBook?.Formats?
+                    .Where(x => x.Key.Equals(importedFormat, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x.Value?.Path)
+                    .FirstOrDefault(x => x.IsNotNullOrWhiteSpace());
+
+                if (importedPath.IsNotNullOrWhiteSpace())
+                {
+                    bookFile.Path = importedPath;
+                }
+
+                if (bookFile.Path.PathEquals(sourcePath))
+                {
+                    throw new CalibreException($"Calibre accepted '{sourcePath}' but did not report where it stored the file. Check the remote path mapping for the Calibre host.");
+                }
+
+                if (!_diskProvider.FileExists(bookFile.Path))
+                {
+                    throw new CalibreException($"Calibre stored the book at '{bookFile.Path}', but Chaptarr cannot see that file. Check the Calibre root folder path and remote path mappings.");
+                }
+
+                bookFile.Size = _diskProvider.GetFileSize(bookFile.Path);
+                undo.StoredPath = bookFile.Path;
+            }
+            catch
+            {
+                // AddAndConvert sets the Calibre id on the file before later steps can fail.
+                undo.CalibreId = importingFile.CalibreId;
+                importingFile.CalibreId = originalCalibreId;
+                importingFile.Path = sourcePath;
+                UndoCalibreImport(undo);
+                throw;
+            }
+
+            if (deleteSource && !rootFolder.Path.IsParentPath(sourcePath))
+            {
+                try
+                {
+                    _rootFolderWatchingService.ReportFileSystemChangeBeginning(sourcePath);
+                    _diskProvider.DeleteFile(sourcePath);
+                    undo.SourceDeleted = true;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn(ex, "Book was added to Calibre, but the source file could not be removed: {0}", sourcePath);
+                }
+            }
+
+            localBook.CalibreImport = undo;
+            return bookFile;
+        }
+
+        // Undoes a Calibre import whose database commit failed, so a retry starts clean
+        // instead of adding a duplicate book to Calibre.
+        public bool RollbackCalibreImport(LocalBook localBook)
+        {
+            var undo = localBook?.CalibreImport;
+            if (undo == null)
+            {
+                return false;
+            }
+
+            localBook.CalibreImport = null;
+            _logger.Warn("Import failed after the book was added to Calibre; undoing the Calibre import of {0}", undo.SourcePath);
+            UndoCalibreImport(undo);
+            return true;
+        }
+
+        private void UndoCalibreImport(CalibreImportUndo undo)
+        {
+            // Put the download back first: removing the Calibre copy is only safe once the
+            // original file exists again.
+            if (undo.SourceDeleted && !_diskProvider.FileExists(undo.SourcePath))
+            {
+                try
+                {
+                    if (undo.StoredPath.IsNullOrWhiteSpace() || !_diskProvider.FileExists(undo.StoredPath))
+                    {
+                        throw new FileNotFoundException("Calibre's copy of the book is missing", undo.StoredPath);
+                    }
+
+                    _diskProvider.CreateFolder(Path.GetDirectoryName(undo.SourcePath));
+                    _diskProvider.CopyFile(undo.StoredPath, undo.SourcePath);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Error(ex, "Could not restore {0} from Calibre; keeping the book in Calibre so it is not lost", undo.SourcePath);
+                    return;
+                }
+            }
+
+            if (undo.CalibreId <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (undo.CreatedBook)
+                {
+                    _logger.Info("Removing Calibre book {0} added by the failed import", undo.CalibreId);
+                    _calibre.DeleteBook(new BookFile { CalibreId = undo.CalibreId }, undo.Settings);
+                }
+                else if (undo.AddedFormat.IsNotNullOrWhiteSpace())
+                {
+                    _logger.Info("Removing {0} format added to Calibre book {1} by the failed import", undo.AddedFormat, undo.CalibreId);
+                    _calibre.RemoveFormats(undo.CalibreId, new[] { undo.AddedFormat }, undo.Settings);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "Could not undo the Calibre import for book {0}; remove it in Calibre before retrying", undo.CalibreId);
+            }
+        }
+
+        // An upgrade inside a Calibre library adds the new format to the Calibre book. When the old
+        // file was a different format (or a different Calibre book), Calibre must also drop the old
+        // format, otherwise its database keeps pointing at the recycled file.
+        public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile)
+        {
+            if (_calibre == null || _rootFolderService == null || replacedFile == null ||
+                replacedFile.CalibreId <= 0 || replacedFile.Path.IsNullOrWhiteSpace())
+            {
+                return;
+            }
+
+            var oldFormat = Path.GetExtension(replacedFile.Path).TrimStart('.').ToUpperInvariant();
+            var newFormat = Path.GetExtension(newFile?.Path ?? string.Empty).TrimStart('.').ToUpperInvariant();
+            if (oldFormat.IsNullOrWhiteSpace() ||
+                (newFile?.CalibreId == replacedFile.CalibreId && oldFormat == newFormat))
+            {
+                // Calibre already replaced this format in place.
+                return;
+            }
+
+            try
+            {
+                var rootFolder = _rootFolderService.GetBestRootFolder(replacedFile.Path);
+                if (rootFolder?.IsCalibreLibrary != true || rootFolder.CalibreSettings == null)
+                {
+                    return;
+                }
+
+                _logger.Debug("Removing replaced {0} format from Calibre book {1}", oldFormat, replacedFile.CalibreId);
+                _calibre.RemoveFormats(replacedFile.CalibreId, new[] { oldFormat }, rootFolder.CalibreSettings);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, "New file committed, but the replaced {0} format could not be removed from Calibre book {1}", oldFormat, replacedFile.CalibreId);
+            }
         }
 
         private void ReconcileImportReplicas(BookFile bookFile, LocalBook localBook, List<string> replicaPaths)

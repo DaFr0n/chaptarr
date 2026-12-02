@@ -193,6 +193,12 @@ namespace Chaptarr.Core.Test.MediaFiles
             public BookFile CopyBookFile(BookFile bookFile, LocalBook localBook) => throw new NotImplementedException();
             public string GetImportDestinationPath(BookFile bookFile, LocalBook localBook) => throw new NotImplementedException();
             public bool CompleteImportReplicas(BookFile bookFile, LocalBook localBook) => false;
+
+            public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile)
+            {
+            }
+
+            public bool RollbackCalibreImport(LocalBook localBook) => false;
         }
 
         private sealed class StubEventAggregator : IEventAggregator
@@ -302,7 +308,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var mover = new BookFileMovingService(
                 null, null, DispatchProxy.Create<IBuildFileNames, NamingProxy>(), null,
                 DispatchProxy.Create<INamingConfigService, NamingProxy>(), planner, null, context.Disk,
-                null, null, null, context.Events, null, null, LogManager.GetCurrentClassLogger());
+                null, null, null, context.Events, null, null, LogManager.GetCurrentClassLogger(), null, null);
             context.Mover.PlanFactory = (file, author, batch) => mover.GetOrganizeDestination(file, author, false, batch);
 
             context.Handler.Handle(context.Event);
@@ -362,7 +368,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var planner = new EbookColocationPlanner(context.Books, context.MediaFileService, context.Roots, context.Disk);
             var mover = new BookFileMovingService(null, null, DispatchProxy.Create<IBuildFileNames, NamingProxy>(), null,
                 DispatchProxy.Create<INamingConfigService, NamingProxy>(), planner, null, context.Disk,
-                null, null, null, context.Events, null, null, LogManager.GetCurrentClassLogger());
+                null, null, null, context.Events, null, null, LogManager.GetCurrentClassLogger(), null, null);
             context.Mover.PlanFactory = (file, author, batch) => mover.GetOrganizeDestination(file, author, false, batch);
 
             context.Handler.Handle(context.Event);
