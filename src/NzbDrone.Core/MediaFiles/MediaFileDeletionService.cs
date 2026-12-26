@@ -593,7 +593,7 @@ namespace NzbDrone.Core.MediaFiles
             {
                 if (mediaType.HasValue)
                 {
-                    DeleteCalibreFormats(GetCalibreFormats(group.Select(item => item.File)), group.First().Root.CalibreSettings);
+                    DeleteCalibreFormats(GetCalibreFormats(group.Select(item => item.File)), group.First().Root);
                 }
                 else
                 {
