@@ -11,8 +11,8 @@ using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Configuration;
-using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.Datastore.Events;
+using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.Extras;
 using NzbDrone.Core.Extras.Files;
 using NzbDrone.Core.Extras.Metadata.Files;
@@ -215,7 +215,7 @@ namespace NzbDrone.Core.MediaFiles
         private void DeleteCalibreFormats(IEnumerable<(int BookId, string[] Formats)> books, RootFolder rootFolder)
         {
             var settings = rootFolder.CalibreSettings;
-            var bookList = books.ToList();
+            var selected = books.ToList();
             var convertedFormats = (settings.OutputFormat ?? string.Empty)
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(x => x.TrimStart('.').ToUpperInvariant())
@@ -227,11 +227,20 @@ namespace NzbDrone.Core.MediaFiles
                 ? _mediaFileService.GetFilesWithBasePath(rootFolder.Path).Where(x => x.CalibreId > 0).ToList()
                 : new List<BookFile>();
 
-            foreach (var book in bookList)
+            var completed = 0;
+            foreach (var book in selected)
             {
-                var formats = book.Formats.ToList();
-                formats.AddRange(GetConvertedFormatsToRemove(book.BookId, book.Formats, convertedFormats, trackedFiles, settings));
-                _calibre.RemoveFormats(book.BookId, formats, settings);
+                try
+                {
+                    var formats = book.Formats.ToList();
+                    formats.AddRange(GetConvertedFormatsToRemove(book.BookId, book.Formats, convertedFormats, trackedFiles, settings));
+                    _calibre.RemoveFormats(book.BookId, formats, settings);
+                    completed++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new CalibreException("Unable to remove formats for Calibre book {0} (already removed in this Calibre library: {1} of {2}): {3}", ex, book.BookId, completed, selected.Count, CalibreLibraryGate.GetFailureReason(ex));
+                }
             }
         }
 
@@ -584,11 +593,7 @@ namespace NzbDrone.Core.MediaFiles
             {
                 if (mediaType.HasValue)
                 {
-                    foreach (var book in group.GroupBy(item => item.File.CalibreId))
-                    {
-                        _calibre.RemoveFormats(book.Key, book.Select(item => Path.GetExtension(item.File.Path).TrimStart('.').ToUpperInvariant())
-                            .Distinct(StringComparer.OrdinalIgnoreCase), group.First().Root.CalibreSettings);
-                    }
+                    DeleteCalibreFormats(GetCalibreFormats(group.Select(item => item.File)), group.First().Root.CalibreSettings);
                 }
                 else
                 {

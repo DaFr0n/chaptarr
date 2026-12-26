@@ -65,7 +65,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                         _setFieldsBodies.Add(Encoding.UTF8.GetString(request.ContentData));
                     }
 
-                    return new HttpResponse(request, new HttpHeader(), string.Empty, HttpStatusCode.OK);
+                    // Calibre confirms a write by returning the changed book under its id.
+                    return new HttpResponse(request, new HttpHeader(), "{\"7\":{}}", HttpStatusCode.OK);
                 }
 
                 if (m.IsGenericMethod && (m.Name == nameof(IHttpClient.Get) || m.Name == nameof(IHttpClient.Post)))
@@ -80,12 +81,14 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             return new CalibreProxy(
                 httpClient,
-                Proxy<IMapCoversToLocal>((m, a) => throw new AssertionException(m.Name)),
+                Proxy<IMapCoversToLocal>((m, a) => m.Name == nameof(IMapCoversToLocal.ReadLocalBookCover) ? (Ready: false, Data: (byte[])null) : throw new AssertionException(m.Name)),
                 Proxy<IRemotePathMappingService>((m, a) => a[1]),
                 Proxy<IRootFolderWatchingService>((m, a) => null),
                 Proxy<IMediaFileService>((m, a) => null),
                 Proxy<IConfigService>((m, a) => m.Name == "get_EmbedMetadata" ? (object)false : throw new AssertionException(m.Name)),
                 Proxy<ICacheManager>((m, a) => m.Name == nameof(ICacheManager.GetCache) ? Proxy<ICached<CalibreBook>>((cm, ca) => null) : throw new AssertionException(m.Name)),
+                Proxy<IFileMutationSafetyService>((m, a) => throw new AssertionException(m.Name)),
+                Proxy<ICalibreLibraryGate>((m, a) => throw new AssertionException(m.Name)),
                 LogManager.GetCurrentClassLogger());
         }
 
