@@ -109,7 +109,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
         private static string Write(string library, string folder, string name)
         {
-            var path = Path.Combine(library, "Dave Grohl", folder, name);
+            var path = Path.Combine(library, "Test Writer", folder, name);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, name);
             return path;
@@ -127,19 +127,19 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             Run(postgres, true, (library, track, scan) =>
             {
-                var epub = Write(library, "The Storyteller (550)", "Storyteller.epub");
-                track(epub, 550);
-                var azw3 = Write(library, "The Storyteller (550)", "Storyteller.azw3");
+                var epub = Write(library, "Sample Book (12)", "Sample.epub");
+                track(epub, 12);
+                var azw3 = Write(library, "Sample Book (12)", "Sample.azw3");
                 var lookups = new List<int[]>();
                 List<CalibreBook> Calibre(List<int> ids)
                 {
                     lookups.Add(ids.ToArray());
-                    return new List<CalibreBook> { Book(550, epub, azw3) };
+                    return new List<CalibreBook> { Book(12, epub, azw3) };
                 }
 
-                Assert.That(scan(Calibre), Is.EquivalentTo(new Dictionary<string, int> { ["Storyteller.epub"] = 550, ["Storyteller.azw3"] = 550 }));
+                Assert.That(scan(Calibre), Is.EquivalentTo(new Dictionary<string, int> { ["Sample.epub"] = 12, ["Sample.azw3"] = 12 }));
                 scan(Calibre);
-                Assert.That(lookups, Is.EqualTo(new[] { new[] { 550 } }), "Linked files must not be read from Calibre on every scan");
+                Assert.That(lookups, Is.EqualTo(new[] { new[] { 12 } }), "Linked files must not be read from Calibre on every scan");
             });
         }
 
@@ -149,11 +149,11 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             Run(postgres, true, (library, track, scan) =>
             {
-                Write(library, "The Storyteller (550)", "Storyteller.epub");
+                Write(library, "Sample Book (12)", "Sample.epub");
                 Write(library, "No Id", "Stray.epub");
-                var other = Path.Combine(library, "Someone Else", "Another Book (550)", "Another.epub");
+                var other = Path.Combine(library, "Someone Else", "Another Book (12)", "Another.epub");
 
-                Assert.That(scan(_ => new List<CalibreBook> { Book(550, other) }).Values, Is.All.EqualTo(0),
+                Assert.That(scan(_ => new List<CalibreBook> { Book(12, other) }).Values, Is.All.EqualTo(0),
                     "In another library the same id is another book");
             });
         }
@@ -163,10 +163,10 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             Run(false, true, (library, track, scan) =>
             {
-                var epub = Write(library, "The Storyteller (550)", "Storyteller.epub");
+                var epub = Write(library, "Sample Book (12)", "Sample.epub");
 
-                Assert.That(scan(_ => throw new CalibreException("down")), Is.EqualTo(new Dictionary<string, int> { ["Storyteller.epub"] = 0 }));
-                Assert.That(scan(_ => new List<CalibreBook> { Book(550, epub) }), Is.EqualTo(new Dictionary<string, int> { ["Storyteller.epub"] = 550 }));
+                Assert.That(scan(_ => throw new CalibreException("down")), Is.EqualTo(new Dictionary<string, int> { ["Sample.epub"] = 0 }));
+                Assert.That(scan(_ => new List<CalibreBook> { Book(12, epub) }), Is.EqualTo(new Dictionary<string, int> { ["Sample.epub"] = 12 }));
             });
         }
 
@@ -175,7 +175,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             Run(false, false, (library, track, scan) =>
             {
-                Write(library, "The Storyteller (550)", "Storyteller.epub");
+                Write(library, "Sample Book (12)", "Sample.epub");
 
                 Assert.That(scan(_ => throw new AssertionException("Not a Calibre library")).Values, Is.All.EqualTo(0));
             });
