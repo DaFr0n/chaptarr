@@ -4,6 +4,7 @@ using NLog;
 using NUnit.Framework;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
+using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.RootFolders;
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
 
@@ -18,6 +19,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private List<BookFile> _files;
         private List<BookFile> _updated;
         private RootFolder _rootFolder;
+        private List<RescanFoldersCommand> _rescans;
 
         [SetUp]
         public void SetUp()
@@ -28,6 +30,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 new() { Id = 2, Path = "/calibre/Frank Herbert/Notes.epub", CalibreId = 0 }
             };
             _updated = null;
+            _rescans = new List<RescanFoldersCommand>();
             _rootFolder = new RootFolder { Path = LibraryPath, IsCalibreLibrary = false };
         }
 
@@ -53,7 +56,14 @@ namespace Chaptarr.Core.Test.MediaFiles
             var rootFolders = Proxy<IRootFolderService>((m, a) =>
                 m.Name == nameof(IRootFolderService.All) ? new List<RootFolder> { _rootFolder } : throw new AssertionException(m.Name));
 
-            return new ClearCalibreIdsService(mediaFiles, rootFolders, LogManager.GetCurrentClassLogger());
+            var commands = Proxy<IManageCommandQueue>((m, a) =>
+            {
+                Assert.That(_files.All(x => x.CalibreId == 0), Is.True, "The rescan must not start while old ids remain");
+                _rescans.Add((RescanFoldersCommand)a[0]);
+                return null;
+            });
+
+            return new ClearCalibreIdsService(mediaFiles, rootFolders, commands, LogManager.GetCurrentClassLogger());
         }
 
         [Test]
@@ -64,6 +74,18 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_updated, Is.Not.Null);
             Assert.That(_updated.Select(x => x.Id), Is.EqualTo(new[] { 1 }), "Only files that had a Calibre id are written");
             Assert.That(_files.All(x => x.CalibreId == 0), Is.True);
+            Assert.That(_rescans, Is.Empty);
+        }
+
+        [Test]
+        public void changed_library_clears_the_old_ids_and_then_rescans()
+        {
+            _rootFolder.IsCalibreLibrary = true;
+
+            CreateService().Execute(new ClearCalibreIdsCommand(LibraryPath, libraryChanged: true));
+
+            Assert.That(_files.All(x => x.CalibreId == 0), Is.True);
+            Assert.That(_rescans.Single().Folders, Is.EqualTo(new[] { LibraryPath }));
         }
 
         [Test]
@@ -75,6 +97,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(_updated, Is.Null);
             Assert.That(_files[0].CalibreId, Is.EqualTo(12));
+            Assert.That(_rescans, Is.Empty);
         }
     }
 }

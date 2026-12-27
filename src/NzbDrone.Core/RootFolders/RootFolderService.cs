@@ -192,7 +192,9 @@ namespace NzbDrone.Core.RootFolders
         {
             VerifyRootFolder(rootFolder);
 
-            var wasCalibreLibrary = rootFolder.Id > 0 && _rootFolderRepository.Get(rootFolder.Id)?.IsCalibreLibrary == true;
+            var previous = rootFolder.Id > 0 ? _rootFolderRepository.Get(rootFolder.Id) : null;
+            var wasCalibreLibrary = previous?.IsCalibreLibrary == true;
+            var previousLibrary = previous?.CalibreSettings?.Library ?? string.Empty;
 
             _rootFolderRepository.Update(rootFolder);
 
@@ -207,6 +209,11 @@ namespace NzbDrone.Core.RootFolders
             {
                 // Files keep their Calibre ids otherwise, which would block renaming and organizing.
                 _commandQueueManager.Push(new ClearCalibreIdsCommand(rootFolder.Path));
+            }
+            else if (wasCalibreLibrary && previousLibrary != (rootFolder.CalibreSettings?.Library ?? string.Empty))
+            {
+                // Calibre ids are only valid in their own library; there they would name other books.
+                _commandQueueManager.Push(new ClearCalibreIdsCommand(rootFolder.Path, libraryChanged: true));
             }
 
             return rootFolder;
