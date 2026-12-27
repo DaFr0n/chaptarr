@@ -569,6 +569,16 @@ namespace NzbDrone.Core.MediaFiles
                     return;
                 }
 
+                // The import moved the old file away first, so a converted format that is back at this
+                // path was made from the new file.
+                var isConverted = (rootFolder.CalibreSettings.OutputFormat ?? string.Empty)
+                    .Split(',', StringSplitOptions.TrimEntries).Contains(oldFormat, StringComparer.OrdinalIgnoreCase);
+                if (isConverted && newFile?.CalibreId == replacedFile.CalibreId && _diskProvider.FileExists(replacedFile.Path))
+                {
+                    _logger.Debug("Keeping {0} in Calibre book {1}; it was converted from the new file", oldFormat, replacedFile.CalibreId);
+                    return;
+                }
+
                 _logger.Debug("Removing replaced {0} format from Calibre book {1}", oldFormat, replacedFile.CalibreId);
                 _calibre.RemoveFormats(replacedFile.CalibreId, new[] { oldFormat }, rootFolder.CalibreSettings);
             }

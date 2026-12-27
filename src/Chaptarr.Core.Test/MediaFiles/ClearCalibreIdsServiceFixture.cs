@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.Linq;
 using NLog;
 using NUnit.Framework;
+using NzbDrone.Common.Cache;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.Messaging.Commands;
@@ -19,6 +21,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private List<BookFile> _files;
         private List<BookFile> _updated;
         private RootFolder _rootFolder;
+        private ICached<CalibreBook> _idCache;
         private List<RescanFoldersCommand> _rescans;
 
         [SetUp]
@@ -56,6 +59,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             var rootFolders = Proxy<IRootFolderService>((m, a) =>
                 m.Name == nameof(IRootFolderService.All) ? new List<RootFolder> { _rootFolder } : throw new AssertionException(m.Name));
 
+            var cache = new CacheManager();
+            _idCache = cache.GetCache<CalibreBook>(typeof(CalibreProxy));
+            _idCache.Set(_files[0].Path, new CalibreBook { Id = 12 });
+
             var commands = Proxy<IManageCommandQueue>((m, a) =>
             {
                 Assert.That(_files.All(x => x.CalibreId == 0), Is.True, "The rescan must not start while old ids remain");
@@ -63,7 +70,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return null;
             });
 
-            return new ClearCalibreIdsService(mediaFiles, rootFolders, commands, LogManager.GetCurrentClassLogger());
+            return new ClearCalibreIdsService(mediaFiles, rootFolders, commands, cache, LogManager.GetCurrentClassLogger());
         }
 
         [Test]
@@ -75,6 +82,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_updated.Select(x => x.Id), Is.EqualTo(new[] { 1 }), "Only files that had a Calibre id are written");
             Assert.That(_files.All(x => x.CalibreId == 0), Is.True);
             Assert.That(_rescans, Is.Empty);
+            Assert.That(_idCache.Count, Is.Zero, "A later scan would bring the old ids back");
         }
 
         [Test]
@@ -86,6 +94,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(_files.All(x => x.CalibreId == 0), Is.True);
             Assert.That(_rescans.Single().Folders, Is.EqualTo(new[] { LibraryPath }));
+            Assert.That(_idCache.Count, Is.Zero, "The rescan would bring the old ids back");
         }
 
         [Test]

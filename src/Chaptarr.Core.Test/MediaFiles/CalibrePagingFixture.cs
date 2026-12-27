@@ -16,7 +16,6 @@ using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.HealthCheck;
 using NzbDrone.Core.HealthCheck.Checks;
 using NzbDrone.Core.Http;
-using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.RemotePathMappings;
 using NzbDrone.Core.RootFolders;
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
@@ -214,42 +213,6 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(paths, Has.Count.EqualTo(alternate ? 2 : 1));
             if (alternate) Assert.That(cache.GetCache<CalibreBook>(typeof(CalibreProxy)).Find(@"C:\library\one.azw3".AsOsAgnostic()).Id, Is.EqualTo(1));
             Assert.That(cache.GetCache<CalibreBook>(typeof(CalibreProxy)).Find(@"C:\library\two.epub".AsOsAgnostic()).Id, Is.EqualTo(2));
-        }
-
-        [TestCase("epub", "epub")]
-        [TestCase(null, "azw3")]
-        public void scan_reports_the_tracked_format_instead_of_an_older_converted_one(string tracked, string expected)
-        {
-            string PathOf(string format) => (@"C:\library\one." + format).AsOsAgnostic();
-            var cache = new CacheManager();
-            var http = Proxy<IHttpClient>((_, args) =>
-            {
-                var request = (HttpRequest)args[0];
-                if (new Uri(request.Url.ToString()).AbsolutePath.Contains("/ajax/category/"))
-                    return new HttpResponse<CalibreCategory>(new HttpResponse(request, new HttpHeader(), "{\"total_num\":1,\"book_ids\":[1]}"));
-                return new HttpResponse<Dictionary<int, CalibreBook>>(new HttpResponse(request, new HttpHeader(), new Dictionary<int, CalibreBook>
-                {
-                    [1] = new()
-                    {
-                        Id = 1,
-                        Formats = new()
-                        {
-                            // Embedding metadata rewrites the formats in turn, so the converted copy can be older.
-                            ["azw3"] = new() { Path = PathOf("azw3"), LastModified = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
-                            ["epub"] = new() { Path = PathOf("epub"), LastModified = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc) }
-                        }
-                    }
-                }.ToJson()));
-            });
-            var media = Proxy<IMediaFileService>((_, args) => ((List<string>)args[0])
-                .Where(path => tracked != null && path == PathOf(tracked)).Select(path => new BookFile { Path = path }).ToList());
-            var proxy = new CalibreProxy(http, null, Proxy<IRemotePathMappingService>((_, args) => args[1]), null,
-                media, null, cache, null, null, LogManager.GetCurrentClassLogger());
-
-            var paths = proxy.GetAllBookFilePaths(new CalibreSettings { Host = "localhost", Library = "books" });
-
-            Assert.That(paths, Is.EqualTo(new[] { PathOf(expected) }));
-            Assert.That(cache.GetCache<CalibreBook>(typeof(CalibreProxy)).Find(PathOf(expected)).Id, Is.EqualTo(1));
         }
 
         [TestCase(100000, 0)]

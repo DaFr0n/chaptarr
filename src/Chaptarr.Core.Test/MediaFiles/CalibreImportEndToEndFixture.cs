@@ -201,6 +201,21 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_metadataWrites.Single()["tags"], Is.Null, "Set Calibre Tags Once must leave Calibre's tags alone");
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void upgrade_keeps_a_format_calibre_converted_again_and_drops_a_stale_one(bool convertedAgain)
+        {
+            _root.CalibreSettings.OutputFormat = "azw3";
+            Store(ExistingId, "epub", Encoding.UTF8.GetBytes("new epub"));
+            Store(ExistingId, "azw3", Encoding.UTF8.GetBytes("converted from the new epub"));
+            var replaced = new BookFile { Path = _calibre[ExistingId]["azw3"], CalibreId = ExistingId };
+            if (!convertedAgain) File.Delete(replaced.Path);
+
+            CreateService().RemoveReplacedCalibreFormat(replaced, new BookFile { Path = _calibre[ExistingId]["epub"], CalibreId = ExistingId });
+
+            Assert.That(_calibre[ExistingId].Keys, Is.EquivalentTo(convertedAgain ? new[] { "epub", "azw3" } : new[] { "epub" }));
+        }
+
         [TestCase("server-error")]
         [TestCase("unconfirmed")]
         public void failed_metadata_write_removes_the_new_calibre_book_and_keeps_the_download(string failure)
