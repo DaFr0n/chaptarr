@@ -45,7 +45,10 @@ namespace NzbDrone.Core.RootFolders
         private readonly IManageCommandQueue _commandQueueManager;
         private readonly Logger _logger;
 
-        // How long a changed Calibre library waits for ebook imports that are still running.
+        // Saves run one at a time, so each compares its library with the one that is really stored.
+        private readonly object _updateLock = new object();
+
+        // How long a changed Calibre library waits for imports, scans and moves that are still running.
         public TimeSpan LibraryChangeTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
         public RootFolderService(IRootFolderRepository rootFolderRepository,
@@ -202,28 +205,32 @@ namespace NzbDrone.Core.RootFolders
         {
             VerifyRootFolder(rootFolder);
 
-            var previous = rootFolder.Id > 0 ? _rootFolderRepository.Get(rootFolder.Id) : null;
-            var wasCalibreLibrary = previous?.IsCalibreLibrary == true;
-
-            // A changed address may be another server, whose library can have the same name. Files can also
-            // carry ids from a Calibre root folder that was removed, so turning Calibre on clears them too.
-            var changesLibrary = wasCalibreLibrary != rootFolder.IsCalibreLibrary || (wasCalibreLibrary &&
-                CalibreLibraryIdentity.GetKey(previous.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings));
-
-            if (changesLibrary)
+            bool changesLibrary;
+            lock (_updateLock)
             {
-                using var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(LibraryChangeTimeout);
-                if (change == null)
+                var previous = rootFolder.Id > 0 ? _rootFolderRepository.Get(rootFolder.Id) : null;
+                var wasCalibreLibrary = previous?.IsCalibreLibrary == true;
+
+                // A changed address may be another server, whose library can have the same name. Files can also
+                // carry ids from a Calibre root folder that was removed, so turning Calibre on clears them too.
+                changesLibrary = wasCalibreLibrary != rootFolder.IsCalibreLibrary || (wasCalibreLibrary &&
+                    CalibreLibraryIdentity.GetKey(previous.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings));
+
+                if (changesLibrary)
                 {
-                    throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
-                        "The Calibre library cannot be changed while ebooks are being imported. Try again when the import has finished.") });
-                }
+                    using var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(LibraryChangeTimeout);
+                    if (change == null)
+                    {
+                        throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
+                            "The Calibre library cannot be changed while books are being imported, scanned or moved. Try again when that has finished.") });
+                    }
 
-                _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
-            }
-            else
-            {
-                _rootFolderRepository.Update(rootFolder);
+                    _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
+                }
+                else
+                {
+                    _rootFolderRepository.Update(rootFolder);
+                }
             }
 
             // Scans link existing files to their Calibre books. Queue it before the disk details, which can fail.

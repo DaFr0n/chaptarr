@@ -644,7 +644,8 @@ namespace NzbDrone.Core.MediaFiles
                     return;
                 }
 
-                // The library may have been changed while Calibre answered.
+                // The library may have been changed while Calibre answered. It cannot change until the ids are saved.
+                using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
                 var current = _rootFolderService.GetBestRootFolder(folder);
                 if (current?.IsCalibreLibrary != true ||
                     CalibreLibraryIdentity.GetKey(current.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings))

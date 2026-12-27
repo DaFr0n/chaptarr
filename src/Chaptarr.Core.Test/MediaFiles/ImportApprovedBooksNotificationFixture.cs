@@ -184,9 +184,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             public BookFile CopyBookFile(BookFile bookFile, LocalBook localBook) => throw new NotImplementedException();
             public bool CompleteImportReplicas(BookFile bookFile, LocalBook localBook) => false;
 
-            public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile)
-            {
-            }
+            public List<BookFile> ReplacedCalibreFiles { get; } = new();
+
+            public void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile) => ReplacedCalibreFiles.Add(replacedFile);
 
             public void CompleteCalibreImport(LocalBook localBook)
             {
@@ -449,7 +449,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             IMoveBookFiles bookFileMover = null,
             StubMetadataTagService metadataTagService = null,
             List<string> operationOrder = null,
-            ImportMode importMode = ImportMode.Copy)
+            ImportMode importMode = ImportMode.Copy,
+            Action<LocalBook> configure = null)
         {
             mediaFileService.OperationOrder = operationOrder;
             eventAggregator.OperationOrder = operationOrder;
@@ -509,6 +510,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Part = 1,
                 PartCount = 1
             };
+            configure?.Invoke(localBook);
 
             var results = service.Import(
                 new List<ImportDecision<LocalBook>> { new(localBook) },
@@ -1243,6 +1245,44 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(addedEvents[0].BookFile.Id, Is.EqualTo(orphan.Id));
             Assert.That(addedEvents[0].BookFile.EditionId, Is.EqualTo(edition.Id));
             Assert.That(addedEvents[0].BookFile.Edition.Book.Id, Is.EqualTo(book.Id));
+        }
+
+        [TestCase(0, ImportResultType.Imported)]
+        [TestCase(-1, ImportResultType.Skipped)]
+        public void calibre_id_read_before_a_library_change_is_refused(int versionOffset, ImportResultType expected)
+        {
+            var context = CreateExistingEbookContext();
+            var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var mover = new StubMoveBookFiles { DestinationPath = System.IO.Path.Combine(folder, "library.epub") };
+
+            var import = ImportExistingEbook(new StubMediaFileService(), new CapturingEventAggregator(), context.Author, context.Book, context.Edition, System.IO.Path.Combine(folder, "download.epub"),
+                existingFile: false, bookFileMover: mover, importMode: ImportMode.Move, configure: localBook =>
+                {
+                    localBook.CalibreId = 12;
+                    localBook.CalibreLibraryVersion = NzbDrone.Core.Books.Calibre.CalibreLibraryLock.Shared.Version + versionOffset;
+                });
+
+            Assert.That(import.Results.Single().Result, Is.EqualTo(expected), string.Join("; ", import.Results.Single().Errors));
+            Assert.That(import.Results.Single().Errors.Any(error => error.Contains("library was changed")), Is.EqualTo(expected == ImportResultType.Skipped));
+            Assert.That(mover.MoveCalls, Is.EqualTo(expected == ImportResultType.Imported ? 1 : 0));
+        }
+
+        [Test]
+        public void replaced_calibre_format_is_removed_when_its_file_was_already_missing()
+        {
+            var context = CreateExistingEbookContext();
+            var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var mover = new StubMoveBookFiles { DestinationPath = System.IO.Path.Combine(folder, "library.epub") };
+            var mediaFiles = new StubMediaFileService();
+            var missing = CreateExistingEbookFile(context.Edition, System.IO.Path.Combine(folder, "missing.mobi"), 8100);
+            missing.CalibreId = 12;
+            mediaFiles.FilesByBook.Add(missing);
+
+            var import = ImportExistingEbook(mediaFiles, new CapturingEventAggregator(), context.Author, context.Book, context.Edition, System.IO.Path.Combine(folder, "download.epub"),
+                existingFile: false, bookFileMover: mover, importMode: ImportMode.Move);
+
+            Assert.That(import.Results.Single().Result, Is.EqualTo(ImportResultType.Imported), string.Join("; ", import.Results.Single().Errors));
+            Assert.That(mover.ReplacedCalibreFiles, Is.EqualTo(new[] { missing }));
         }
 
         [Test]

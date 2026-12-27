@@ -478,7 +478,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 // Held until the files are saved and replaced formats are removed, or the import is undone.
                 using var calibreLibraryUse = bookGroup.Any(decision => decision.Item?.Book?.MediaType == BookMediaType.Ebook ||
                     (decision.Item?.Quality?.Quality is { } fileQuality && QualityMediaTypeHelper.IsEbookQuality(fileQuality)))
-                    ? CalibreLibraryLock.Shared.BeginImport() : null;
+                    ? CalibreLibraryLock.Shared.BeginUse() : null;
                 var pendingFileCommits = new List<PendingFileCommit>();
                 var groupRolledBack = false;
                 try
@@ -1444,6 +1444,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         {
             pendingFileCommit = null;
             var localBook = decision.Item;
+            if (localBook.CalibreId > 0 && localBook.CalibreLibraryVersion is { } version && version != CalibreLibraryLock.Shared.Version)
+            {
+                // The id was read before a root folder changed library, and may name another book now.
+                return (new ImportResult(decision, "The Calibre library was changed during the import. Import the file again."), null);
+            }
+
             BookFile relocateExistingFile = null;
             string relocateOriginalPath = null;
             var existingFileAlreadyAtDestination = false;
@@ -3552,14 +3558,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     _bookFileMover.CompleteCalibreImport(commit.LocalBook);
                 }
 
+                // Calibre keeps a stale format entry unless the replaced format is removed there too. That
+                // includes a replaced file that was already missing on disk, which is never staged.
+                foreach (var oldFile in commit.StagedReplacements.Select(replacement => replacement.OldFile)
+                    .Union(commit.DatabaseRowsToReplace.Where(file => file.Id != commit.BookFile.Id))
+                    .Where(file => file?.CalibreId > 0))
+                {
+                    _bookFileMover.RemoveReplacedCalibreFormat(oldFile, commit.BookFile);
+                }
+
                 foreach (var (oldFile, backupPath) in commit.StagedReplacements)
                 {
-                    // Calibre keeps a stale format entry unless the replaced format is removed there too.
-                    if (oldFile?.CalibreId > 0)
-                    {
-                        _bookFileMover.RemoveReplacedCalibreFormat(oldFile, commit.BookFile);
-                    }
-
                     try
                     {
                         if (!File.Exists(backupPath))

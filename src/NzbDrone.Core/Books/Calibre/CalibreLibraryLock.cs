@@ -3,21 +3,26 @@ using System.Threading;
 
 namespace NzbDrone.Core.Books.Calibre
 {
-    // An import reads a Calibre id, writes to Calibre, and saves the id. A root folder must not switch
-    // to another library in between, or the id would name one of that library's books.
+    // Imports and scans read a Calibre id and save it with a file, and author moves check for a library
+    // before moving files. A root folder must not switch library in between, or the id would name one of
+    // the new library's books.
     public class CalibreLibraryLock
     {
         public static readonly CalibreLibraryLock Shared = new CalibreLibraryLock();
 
         private readonly object _sync = new object();
         private readonly ThreadLocal<int> _depth = new ThreadLocal<int>();
-        private int _imports;
+        private int _uses;
+        private int _version;
         private bool _changing;
 
-        // Imports run alongside each other, and wait only for a library change.
-        public IDisposable BeginImport()
+        // Changes with every library change, after ids read earlier have become invalid.
+        public int Version => Volatile.Read(ref _version);
+
+        // Uses run alongside each other, and wait only for a library change.
+        public IDisposable BeginUse()
         {
-            // An import can start another on its own thread; waiting there would block both.
+            // One use can start another on its own thread; waiting there would block both.
             if (_depth.Value == 0)
             {
                 lock (_sync)
@@ -27,7 +32,7 @@ namespace NzbDrone.Core.Books.Calibre
                         Monitor.Wait(_sync);
                     }
 
-                    _imports++;
+                    _uses++;
                 }
             }
 
@@ -41,13 +46,13 @@ namespace NzbDrone.Core.Books.Calibre
 
                 lock (_sync)
                 {
-                    _imports--;
+                    _uses--;
                     Monitor.PulseAll(_sync);
                 }
             });
         }
 
-        // Holds back new imports while the current ones finish. Returns null when they take too long.
+        // Holds back new uses while the current ones finish. Returns null when they take too long.
         public IDisposable TryBeginLibraryChange(TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
@@ -59,7 +64,7 @@ namespace NzbDrone.Core.Books.Calibre
                 }
 
                 _changing = true;
-                while (_imports > 0)
+                while (_uses > 0)
                 {
                     var remaining = deadline - DateTime.UtcNow;
                     if (remaining <= TimeSpan.Zero)
@@ -71,7 +76,11 @@ namespace NzbDrone.Core.Books.Calibre
                     Monitor.Wait(_sync, remaining);
                 }
 
-                return new Release(EndLibraryChange);
+                return new Release(() =>
+                {
+                    Interlocked.Increment(ref _version);
+                    EndLibraryChange();
+                });
             }
         }
 

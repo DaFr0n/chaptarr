@@ -13,6 +13,7 @@ using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Messaging;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.MediaFiles;
@@ -58,6 +59,12 @@ namespace Chaptarr.Core.Test.Books
             public Events Events { get; } = new();
             public List<RootFolder> Roots { get; } = new();
             public MoveAuthorService Service { get; }
+            private Author SaveAuthor(bool exact)
+            {
+                ExactSaves.Add(exact);
+                return Author;
+            }
+
             public string P(string path) => Path.Combine(Temp, path.AsOsAgnostic());
 
             public Sandbox(string media, IFileSystem fileSystem = null)
@@ -75,7 +82,7 @@ namespace Chaptarr.Core.Test.Books
                 var authors = AuthorDeletionSafetyFixture.Proxy<IAuthorService>((m, a) => m.Name switch
                 {
                     nameof(IAuthorService.GetAuthor) => Author,
-                    nameof(IAuthorService.UpdateAuthor) => Author,
+                    nameof(IAuthorService.UpdateAuthor) => SaveAuthor(a.Length == 2),
                     _ => throw new NotImplementedException(m.Name)
                 });
                 var realDisk = new NzbDrone.Windows.Disk.DiskProvider(fileSystem ?? new FileSystem());
@@ -121,6 +128,8 @@ namespace Chaptarr.Core.Test.Books
                     new DiskTransferService(disk, logger),
                     AuthorDeletionSafetyFixture.Proxy<IRootFolderService>((m, a) => Roots), Events, logger);
             }
+
+            public List<bool> ExactSaves { get; } = new();
 
             public BookFile Track(string name)
             {
@@ -258,6 +267,27 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(s.Events.Moves, Is.Zero);
             Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source));
             Assert.That(s.Author.EbookRootFolderPath, Is.EqualTo(originalRoot));
+            Assert.That(s.ExactSaves, Is.EqualTo(new[] { true }), "An ordinary save could relocate the restored path");
+        }
+
+        [Test]
+        public void library_cannot_change_while_files_are_moving()
+        {
+            using var s = new Sandbox("ebook");
+            s.Track("Dune.epub");
+            var changes = new List<IDisposable>();
+            var handle = s.Events.OnMoved;
+            s.Events.OnMoved = message =>
+            {
+                changes.Add(System.Threading.Tasks.Task.Run(() => CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromMilliseconds(50))).Result);
+                handle(message);
+            };
+
+            s.Move("ebook");
+
+            Assert.That(changes, Is.EqualTo(new IDisposable[] { null }));
+            using var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+            Assert.That(change, Is.Not.Null, "A finished move must not block changes");
         }
 
         [TestCase(true, false)]

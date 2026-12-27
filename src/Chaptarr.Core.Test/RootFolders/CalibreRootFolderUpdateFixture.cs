@@ -133,8 +133,8 @@ namespace Chaptarr.Core.Test.RootFolders
             using var importing = new ManualResetEventSlim();
             var import = Task.Run(() =>
             {
-                using var outer = libraryLock.BeginImport();
-                using (libraryLock.BeginImport())
+                using var outer = libraryLock.BeginUse();
+                using (libraryLock.BeginUse())
                 {
                     // An import started by another on the same thread must not release it.
                 }
@@ -162,17 +162,59 @@ namespace Chaptarr.Core.Test.RootFolders
             using var finish = new ManualResetEventSlim();
             var import = Task.Run(() =>
             {
-                using var use = libraryLock.BeginImport();
+                using var use = libraryLock.BeginUse();
                 importing.Set();
                 finish.Wait();
             });
             importing.Wait();
 
             Assert.That(libraryLock.TryBeginLibraryChange(TimeSpan.FromMilliseconds(50)), Is.Null);
-            Assert.That(Task.Run(() => libraryLock.BeginImport()).Wait(5000), Is.True, "A refused change must not block imports");
+            Assert.That(Task.Run(() => libraryLock.BeginUse()).Wait(5000), Is.True, "A refused change must not block imports");
 
             finish.Set();
             import.Wait();
+        }
+
+        [Test]
+        public void version_changes_only_with_a_completed_library_change()
+        {
+            var libraryLock = new CalibreLibraryLock();
+            using (libraryLock.BeginUse())
+            {
+                Assert.That(Task.Run(() => libraryLock.TryBeginLibraryChange(TimeSpan.FromMilliseconds(50))).Result, Is.Null);
+            }
+
+            Assert.That(libraryLock.Version, Is.Zero);
+            libraryLock.TryBeginLibraryChange(TimeSpan.Zero).Dispose();
+            Assert.That(libraryLock.Version, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void saves_compare_with_the_stored_library_one_at_a_time()
+        {
+            var steps = new List<string>();
+            var service = new RootFolderService(
+                Proxy<IRootFolderRepository>((m, _) =>
+                {
+                    lock (steps) steps.Add(m.Name);
+                    if (m.Name != nameof(IRootFolderRepository.Get)) return null;
+                    Thread.Sleep(200);
+                    var stored = new RootFolder { Id = 1, Path = LibraryPath };
+                    SetCalibre(stored, true, "books", "localhost");
+                    return stored;
+                }),
+                null, Proxy<IDiskProvider>((m, _) => m.ReturnType == typeof(bool) ? true : 1000L), null, LogManager.GetCurrentClassLogger());
+
+            Task Save() => Task.Run(() =>
+            {
+                var root = new RootFolder { Id = 1, Path = LibraryPath };
+                SetCalibre(root, true, "books", "localhost");
+                service.Update(root);
+            });
+            Task.WaitAll(Save(), Save());
+
+            var saves = steps.Where(step => step is nameof(IRootFolderRepository.Get) or nameof(IRootFolderRepository.Update));
+            Assert.That(saves, Is.EqualTo(new[] { "Get", "Update", "Get", "Update" }));
         }
 
         [Test]
@@ -189,7 +231,7 @@ namespace Chaptarr.Core.Test.RootFolders
             var root = new RootFolder { Id = 1, Path = LibraryPath };
             SetCalibre(root, true, "books", "localhost");
 
-            using (CalibreLibraryLock.Shared.BeginImport())
+            using (CalibreLibraryLock.Shared.BeginUse())
             {
                 Assert.Throws<FluentValidation.ValidationException>(() => Task.Run(() => service.Update(root)).GetAwaiter().GetResult());
             }

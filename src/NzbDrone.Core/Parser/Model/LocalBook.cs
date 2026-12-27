@@ -10,6 +10,9 @@ namespace NzbDrone.Core.Parser.Model
     {
         public string Path { get; set; }
         public int CalibreId { get; set; }
+
+        // CalibreLibraryLock.Version when CalibreId was read.
+        public int? CalibreLibraryVersion { get; set; }
         public int Part { get; set; }
         public int PartCount { get; set; }
         public long Size { get; set; }

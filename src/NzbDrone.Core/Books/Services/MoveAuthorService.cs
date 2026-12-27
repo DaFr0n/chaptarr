@@ -7,6 +7,7 @@ using NzbDrone.Common;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Instrumentation.Extensions;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.MediaFiles;
@@ -70,7 +71,9 @@ namespace NzbDrone.Core.Books
                 return false;
             }
 
-            // The move was allowed when it was requested, but a root folder can become a Calibre library while it waits.
+            // The move was allowed when it was requested, but a root folder can become a Calibre library while
+            // it waits. No root folder can change library until the files have moved.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             var rootFolders = _rootFolderService.All();
             if (AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, sourcePath) || AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, destinationPath))
             {
@@ -136,7 +139,9 @@ namespace NzbDrone.Core.Books
 
             if (updated)
             {
-                _authorService.UpdateAuthor(author);
+                // The files are still at these paths. An ordinary save treats the restored root folder as a
+                // change, and would move a path outside it to a folder that does not exist.
+                _authorService.UpdateAuthor(author, (_, _) => { });
             }
         }
 

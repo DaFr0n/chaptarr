@@ -389,6 +389,30 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Chaptarr.Core.Test.MediaCover.AudioTagCoverLookupFixture.AssertSelectionCommandReachesDeferredWriter(context.CoverCommands[0], context.Book, old, expectReplaced: true);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void scanned_calibre_ids_wait_for_a_library_change(bool batch)
+        {
+            var context = CreateContext();
+            var path = @"C:\library\book\new.epub".AsOsAgnostic();
+            context.Disk.Files[path] = (100, DateTime.UtcNow);
+            var cache = context.CacheManager.GetCache<CalibreBook>(typeof(CalibreProxy));
+            cache.Set(path, new CalibreBook { Id = 12 });
+
+            var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+            var import = System.Threading.Tasks.Task.Run(() =>
+            {
+                if (batch) context.Sut.ImportFilesAsync(new List<(string, int?, Dictionary<string, List<string>>, int?)> { (path, context.TargetEdition.Id, new(), null) }, context.Book.Id).Wait();
+                else context.Sut.ImportExistingFileAsync(path, context.Book.Id, context.TargetEdition.Id, null, new()).Wait();
+            });
+            System.Threading.Thread.Sleep(200);
+            cache.Clear();
+            change.Dispose();
+            import.Wait();
+
+            Assert.That(context.MediaFiles.GetFileWithPath(path).CalibreId, Is.Zero, "The id came from the previous library");
+        }
+
         [Test]
         public void calibre_identity_survives_single_and_batch_track_in_place(
             [Values(false, true)] bool postgres,

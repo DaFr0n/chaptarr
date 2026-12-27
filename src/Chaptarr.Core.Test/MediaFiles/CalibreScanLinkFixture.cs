@@ -197,6 +197,28 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void ids_are_not_saved_while_the_library_is_changing()
+        {
+            Run(false, true, (library, track, scan) =>
+            {
+                var epub = Write(library, "Sample Book (12)", "Sample.epub");
+
+                Assert.That(scan(_ =>
+                {
+                    var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+                    Assert.That(change, Is.Not.Null);
+                    Task.Run(async () =>
+                    {
+                        await Task.Delay(200);
+                        _current = new RootFolder { Path = library, IsCalibreLibrary = true, CalibreSettings = new CalibreSettings { Host = "localhost", Library = "other" } };
+                        change.Dispose();
+                    });
+                    return new List<CalibreBook> { Book(12, epub) };
+                }).Values, Is.All.EqualTo(0));
+            });
+        }
+
+        [Test]
         public void ordinary_root_folder_never_asks_calibre()
         {
             Run(false, false, (library, track, scan) =>
