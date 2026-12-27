@@ -176,10 +176,14 @@ namespace NzbDrone.Core.RootFolders
             if (rootFolder.IsCalibreLibrary)
             {
                 // Files kept from an earlier root folder at this path may carry another library's ids.
+                using var change = BeginLibraryChange();
                 _rootFolderRepository.ClearCalibreIds(rootFolder.Path);
+                _rootFolderRepository.Insert(rootFolder);
             }
-
-            _rootFolderRepository.Insert(rootFolder);
+            else
+            {
+                _rootFolderRepository.Insert(rootFolder);
+            }
 
             _logger.Info($"Successfully inserted root folder '{rootFolder.Path}' with type {rootFolder.FolderType}");
 
@@ -218,13 +222,7 @@ namespace NzbDrone.Core.RootFolders
 
                 if (changesLibrary)
                 {
-                    using var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(LibraryChangeTimeout);
-                    if (change == null)
-                    {
-                        throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
-                            "The Calibre library cannot be changed while books are being imported, scanned, moved or deleted. Try again when that has finished.") });
-                    }
-
+                    using var change = BeginLibraryChange();
                     _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
                 }
                 else
@@ -244,6 +242,14 @@ namespace NzbDrone.Core.RootFolders
             return rootFolder;
         }
 
+        // Imports, scans, moves and deletions must not find another library halfway.
+        private IDisposable BeginLibraryChange()
+        {
+            return CalibreLibraryLock.Shared.TryBeginLibraryChange(LibraryChangeTimeout) ??
+                throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
+                    "The Calibre library cannot be changed while books are being imported, scanned, moved or deleted. Try again when that has finished.") });
+        }
+
         public void Remove(int id)
         {
             RootFolder rootFolder = null;
@@ -255,6 +261,8 @@ namespace NzbDrone.Core.RootFolders
             {
                 _logger.Debug(ex, "Failed to load root folder {0} before removal", id);
             }
+
+            using var change = rootFolder?.IsCalibreLibrary == true ? BeginLibraryChange() : null;
 
             if (rootFolder != null && !string.IsNullOrWhiteSpace(rootFolder.Path))
             {

@@ -46,7 +46,8 @@ namespace NzbDrone.Core.Books.Calibre
         void DeleteBooks(List<BookFile> books, CalibreSettings settings);
         void RemoveFormats(int calibreId, IEnumerable<string> formats, CalibreSettings settings);
         CalibreTagUpdateResult SetFields(BookFile file, CalibreSettings settings, bool updateCover = true, bool embed = false, Action<string> onSymlinkSkipped = null);
-        List<string> GetAllBookFilePaths(CalibreSettings settings);
+        // Pass the CalibreLibraryLock version from before the settings were read.
+        List<string> GetAllBookFilePaths(CalibreSettings settings, int? libraryVersion = null);
         CalibreBook GetBook(int calibreId, CalibreSettings settings);
         List<CalibreBook> GetBooks(List<int> calibreId, CalibreSettings settings);
         void Test(CalibreSettings settings);
@@ -66,7 +67,6 @@ namespace NzbDrone.Core.Books.Calibre
         private readonly ICalibreLibraryGate _libraryGate;
         private readonly Logger _logger;
         private readonly ICached<CalibreBook> _bookCache;
-        private int _bookCacheVersion;
 
         public CalibreProxy(IHttpClient httpClient,
                             IMapCoversToLocal mediaCoverService,
@@ -190,7 +190,6 @@ namespace NzbDrone.Core.Books.Calibre
         public void Handle(ModelEvent<RootFolder> message)
         {
             // Scans copy ids from this cache, and a changed root folder may use another library.
-            Interlocked.Increment(ref _bookCacheVersion);
             _bookCache.Clear();
         }
 
@@ -666,10 +665,10 @@ namespace NzbDrone.Core.Books.Calibre
             }
         }
 
-        public List<string> GetAllBookFilePaths(CalibreSettings settings)
+        public List<string> GetAllBookFilePaths(CalibreSettings settings, int? libraryVersion = null)
         {
             var timer = Stopwatch.StartNew();
-            var cacheVersion = Volatile.Read(ref _bookCacheVersion);
+            libraryVersion ??= CalibreLibraryLock.Shared.Version;
             var pageIndex = 0;
             string Stage() => pageIndex == 0 ? "the ID snapshot" : $"book page {pageIndex}";
             var bookCount = 0;
@@ -681,7 +680,12 @@ namespace NzbDrone.Core.Books.Calibre
                 foreach (var page in ids.Chunk(PageSize))
                 {
                     pageIndex++;
-                    foreach (var book in GetBooks(page.ToList(), settings))
+                    var books = GetBooks(page.ToList(), settings);
+
+                    // A library change clears this cache, and must not get entries of the old library after that.
+                    using var libraryUse = CalibreLibraryLock.Shared.BeginUse();
+                    var sameLibrary = libraryVersion == CalibreLibraryLock.Shared.Version;
+                    foreach (var book in books)
                     {
                         bookCount++;
                         // GetBooks maps each format once; do not map an already-local path again.
@@ -689,8 +693,7 @@ namespace NzbDrone.Core.Books.Calibre
                         if (localPath == null) continue;
                         result.Add(localPath);
                         // The scan importer consumes this identity cache until scans resolve Calibre IDs themselves.
-                        // A root folder changed during this read may no longer use this library.
-                        if (cacheVersion == Volatile.Read(ref _bookCacheVersion)) _bookCache.Set(localPath, book);
+                        if (sameLibrary) _bookCache.Set(localPath, book);
                     }
                 }
                 completed = true;

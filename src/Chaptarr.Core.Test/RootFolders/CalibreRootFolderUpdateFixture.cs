@@ -10,14 +10,18 @@ using NUnit.Framework;
 using NzbDrone.Common.Cache;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
+using NzbDrone.Common.Http;
+using NzbDrone.Common.Serializer;
 using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Datastore.Events;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
+using NzbDrone.Core.RemotePathMappings;
 using NzbDrone.Core.RootFolders;
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
 
@@ -119,8 +123,10 @@ namespace Chaptarr.Core.Test.RootFolders
         [Test]
         public void removing_a_calibre_root_folder_clears_ids_of_files_a_parent_keeps()
         {
+            var version = CalibreLibraryLock.Shared.Version;
             var result = Change(false, before: true, after: true, remove: true);
             Assert.That((result.Inside, result.Outside), Is.EqualTo((0, 12)));
+            Assert.That(CalibreLibraryLock.Shared.Version, Is.EqualTo(version + 1), "Imports that are still queued must notice");
         }
 
         [Test]
@@ -190,6 +196,45 @@ namespace Chaptarr.Core.Test.RootFolders
         }
 
         [Test]
+        public void library_change_can_use_the_library_itself()
+        {
+            var libraryLock = new CalibreLibraryLock();
+            var finished = Task.Run(() =>
+            {
+                using var change = libraryLock.TryBeginLibraryChange(TimeSpan.Zero);
+                using var use = libraryLock.BeginUse();
+            });
+
+            Assert.That(finished.Wait(5000), Is.True, "An event handler of the change must not wait for the change");
+        }
+
+        [TestCase(0, 1)]
+        [TestCase(-1, 0)]
+        public void catalog_read_for_another_library_version_is_not_cached(int versionOffset, int cached)
+        {
+            var cache = new CacheManager();
+            var http = Proxy<IHttpClient>((_, args) =>
+            {
+                var request = (HttpRequest)args[0];
+                if (request.Url.ToString().Contains("ajax/category"))
+                {
+                    return new HttpResponse<CalibreCategory>(new HttpResponse(request, new HttpHeader(), new CalibreCategory { TotalNum = 1, BookIds = new List<int> { 12 } }.ToJson()));
+                }
+
+                var books = new Dictionary<int, CalibreBook> { [12] = new() { Id = 12, Formats = new() { ["epub"] = new CalibreBookFormat { Path = "/library/Sample.epub" } } } };
+                return new HttpResponse<Dictionary<int, CalibreBook>>(new HttpResponse(request, new HttpHeader(), books.ToJson()));
+            });
+            var logger = LogManager.GetCurrentClassLogger();
+            var proxy = new CalibreProxy(http, null, Proxy<IRemotePathMappingService>((_, args) => args[1]), null, null, null, cache, null,
+                new CalibreLibraryGate(new HttpServiceHealth(logger)), logger);
+
+            var paths = proxy.GetAllBookFilePaths(new CalibreSettings { Host = "localhost", Library = "books" }, CalibreLibraryLock.Shared.Version + versionOffset);
+
+            Assert.That(paths, Has.Count.EqualTo(1));
+            Assert.That(cache.GetCache<CalibreBook>(typeof(CalibreProxy)).Count, Is.EqualTo(cached));
+        }
+
+        [Test]
         public void version_changes_only_with_a_completed_library_change()
         {
             var libraryLock = new CalibreLibraryLock();
@@ -248,6 +293,30 @@ namespace Chaptarr.Core.Test.RootFolders
             using (CalibreLibraryLock.Shared.BeginUse())
             {
                 Assert.Throws<FluentValidation.ValidationException>(() => Task.Run(() => service.Update(root)).GetAwaiter().GetResult());
+            }
+        }
+
+        [Test]
+        public void library_is_added_and_removed_only_between_uses()
+        {
+            var service = new RootFolderService(
+                Proxy<IRootFolderRepository>((m, _) => m.Name switch
+                {
+                    nameof(IRootFolderRepository.Get) => new RootFolder { Id = 1, Path = LibraryPath, IsCalibreLibrary = true },
+                    nameof(IRootFolderRepository.All) => new List<RootFolder>(),
+                    _ => throw new AssertionException(m.Name)
+                }),
+                null, Proxy<IDiskProvider>((_, _) => true), null, LogManager.GetCurrentClassLogger())
+            {
+                LibraryChangeTimeout = TimeSpan.FromMilliseconds(50)
+            };
+            var added = new RootFolder { Path = LibraryPath, FolderType = FolderType.Ebook };
+            SetCalibre(added, true, "books", "localhost");
+
+            using (CalibreLibraryLock.Shared.BeginUse())
+            {
+                Assert.Throws<FluentValidation.ValidationException>(() => Task.Run(() => service.Add(added)).GetAwaiter().GetResult());
+                Assert.Throws<FluentValidation.ValidationException>(() => Task.Run(() => service.Remove(1)).GetAwaiter().GetResult());
             }
         }
 

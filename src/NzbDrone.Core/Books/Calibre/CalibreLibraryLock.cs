@@ -15,6 +15,7 @@ namespace NzbDrone.Core.Books.Calibre
         private int _uses;
         private int _version;
         private bool _changing;
+        private int _changingThread;
 
         // Changes with every library change, after ids read earlier have become invalid.
         public int Version => Volatile.Read(ref _version);
@@ -27,7 +28,8 @@ namespace NzbDrone.Core.Books.Calibre
             {
                 lock (_sync)
                 {
-                    while (_changing)
+                    // The change itself may call code that uses the library, such as an event handler.
+                    while (_changing && _changingThread != Environment.CurrentManagedThreadId)
                     {
                         Monitor.Wait(_sync);
                     }
@@ -64,6 +66,7 @@ namespace NzbDrone.Core.Books.Calibre
                 }
 
                 _changing = true;
+                _changingThread = Environment.CurrentManagedThreadId;
                 while (_uses > 0)
                 {
                     var remaining = deadline - DateTime.UtcNow;

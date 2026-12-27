@@ -400,16 +400,29 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             cache.Set(path, new CalibreBook { Id = 12 });
 
             var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+            Assert.That(change, Is.Not.Null);
+            using var started = new System.Threading.ManualResetEventSlim();
             var import = System.Threading.Tasks.Task.Run(() =>
             {
+                started.Set();
                 if (batch) context.Sut.ImportFilesAsync(new List<(string, int?, Dictionary<string, List<string>>, int?)> { (path, context.TargetEdition.Id, new(), null) }, context.Book.Id).Wait();
                 else context.Sut.ImportExistingFileAsync(path, context.Book.Id, context.TargetEdition.Id, null, new()).Wait();
             });
-            System.Threading.Thread.Sleep(200);
-            cache.Clear();
-            change.Dispose();
+            bool finishedEarly;
+            try
+            {
+                started.Wait();
+                finishedEarly = import.Wait(500);
+                cache.Clear();
+            }
+            finally
+            {
+                change.Dispose();
+            }
+
             import.Wait();
 
+            Assert.That(finishedEarly, Is.False, "The import must wait for the change");
             Assert.That(context.MediaFiles.GetFileWithPath(path).CalibreId, Is.Zero, "The id came from the previous library");
         }
 

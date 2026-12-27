@@ -202,11 +202,14 @@ namespace Chaptarr.Core.Test.MediaFiles
             Run(false, true, (library, track, scan) =>
             {
                 var epub = Write(library, "Sample Book (12)", "Sample.epub");
+                var changing = false;
 
                 Assert.That(scan(_ =>
                 {
-                    var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
-                    Assert.That(change, Is.Not.Null);
+                    // The change comes from another thread than the scan, as it does in the app.
+                    var change = Task.Run(() => CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5))).Result;
+                    changing = change != null;
+                    if (!changing) return new List<CalibreBook>();
                     Task.Run(async () =>
                     {
                         await Task.Delay(200);
@@ -215,6 +218,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     });
                     return new List<CalibreBook> { Book(12, epub) };
                 }).Values, Is.All.EqualTo(0));
+                Assert.That(changing, Is.True, "The scan logs a failed lookup, so this is checked here");
             });
         }
 

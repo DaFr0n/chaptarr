@@ -488,12 +488,13 @@ namespace NzbDrone.Core.MediaFiles
         public IFileInfo[] GetBookFiles(string path, bool allDirectories = true)
         {
             IEnumerable<IFileInfo> filesOnDisk;
+            var libraryVersion = CalibreLibraryLock.Shared.Version;
             var rootFolder = _rootFolderService.GetBestRootFolder(path);
 
             if (rootFolder != null && rootFolder.IsCalibreLibrary && rootFolder.CalibreSettings != null)
             {
                 _logger.Info("Getting book list from calibre for {0}", path);
-                var paths = _calibre.GetAllBookFilePaths(rootFolder.CalibreSettings);
+                var paths = _calibre.GetAllBookFilePaths(rootFolder.CalibreSettings, libraryVersion);
                 var folderPaths = paths.Where(x => path.IsParentPath(x));
                 filesOnDisk = folderPaths.Select(x => _diskProvider.GetFileInfo(x));
             }
