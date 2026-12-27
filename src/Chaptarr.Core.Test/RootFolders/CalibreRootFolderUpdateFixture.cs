@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
@@ -81,9 +83,10 @@ namespace Chaptarr.Core.Test.RootFolders
         }
 
         [Test]
-        public void turning_calibre_on_rescans_the_folder()
+        public void turning_calibre_on_clears_ids_from_a_removed_library_and_rescans()
         {
             var result = Change(false, before: false, after: true);
+            Assert.That((result.Inside, result.Outside), Is.EqualTo((0, 12)));
             Assert.That(((RescanFoldersCommand)result.Pushed.Single()).Folders, Is.EqualTo(new[] { LibraryPath }));
         }
 
@@ -120,6 +123,76 @@ namespace Chaptarr.Core.Test.RootFolders
             var result = Change(false, before: true, after: true, library: "other", diskFails: true);
             Assert.That(result.Inside, Is.Zero);
             Assert.That(result.Pushed.Single(), Is.TypeOf<RescanFoldersCommand>());
+        }
+
+        [Test]
+        public void library_change_waits_for_a_running_import()
+        {
+            var libraryLock = new CalibreLibraryLock();
+            var finished = false;
+            using var importing = new ManualResetEventSlim();
+            var import = Task.Run(() =>
+            {
+                using var outer = libraryLock.BeginImport();
+                using (libraryLock.BeginImport())
+                {
+                    // An import started by another on the same thread must not release it.
+                }
+
+                importing.Set();
+                Thread.Sleep(300);
+                finished = true;
+            });
+            importing.Wait();
+
+            using (var change = libraryLock.TryBeginLibraryChange(TimeSpan.FromSeconds(30)))
+            {
+                Assert.That(change, Is.Not.Null);
+                Assert.That(finished, Is.True);
+            }
+
+            import.Wait();
+        }
+
+        [Test]
+        public void library_change_gives_up_and_lets_imports_continue()
+        {
+            var libraryLock = new CalibreLibraryLock();
+            using var importing = new ManualResetEventSlim();
+            using var finish = new ManualResetEventSlim();
+            var import = Task.Run(() =>
+            {
+                using var use = libraryLock.BeginImport();
+                importing.Set();
+                finish.Wait();
+            });
+            importing.Wait();
+
+            Assert.That(libraryLock.TryBeginLibraryChange(TimeSpan.FromMilliseconds(50)), Is.Null);
+            Assert.That(Task.Run(() => libraryLock.BeginImport()).Wait(5000), Is.True, "A refused change must not block imports");
+
+            finish.Set();
+            import.Wait();
+        }
+
+        [Test]
+        public void refused_library_change_saves_nothing()
+        {
+            var service = new RootFolderService(
+                Proxy<IRootFolderRepository>((m, _) => m.Name == nameof(IRootFolderRepository.Get)
+                    ? new RootFolder { Id = 1, Path = LibraryPath }
+                    : throw new AssertionException(m.Name)),
+                null, Proxy<IDiskProvider>((_, _) => true), null, LogManager.GetCurrentClassLogger())
+            {
+                LibraryChangeTimeout = TimeSpan.FromMilliseconds(50)
+            };
+            var root = new RootFolder { Id = 1, Path = LibraryPath };
+            SetCalibre(root, true, "books", "localhost");
+
+            using (CalibreLibraryLock.Shared.BeginImport())
+            {
+                Assert.Throws<FluentValidation.ValidationException>(() => Task.Run(() => service.Update(root)).GetAwaiter().GetResult());
+            }
         }
 
         [Test]

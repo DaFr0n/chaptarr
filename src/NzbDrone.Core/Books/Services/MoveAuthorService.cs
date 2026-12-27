@@ -71,7 +71,8 @@ namespace NzbDrone.Core.Books
             }
 
             // The move was allowed when it was requested, but a root folder can become a Calibre library while it waits.
-            if (_rootFolderService.All().Any(root => root.IsCalibreLibrary && (root.Path.IsParentPath(sourcePath) || root.Path.IsParentPath(destinationPath))))
+            var rootFolders = _rootFolderService.All();
+            if (AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, sourcePath) || AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, destinationPath))
             {
                 _logger.Error("Not moving author from '{0}' to '{1}': files cannot be moved into or out of a Calibre library", sourcePath, destinationPath);
                 RevertPathIfNeeded(author.Id, sourcePath, destinationPath, mediaType, change);
@@ -104,6 +105,7 @@ namespace NzbDrone.Core.Books
             var author = _authorService.GetAuthor(authorId);
             var updated = false;
 
+            // The command records the root folder from before the change, which can be unset.
             // In a dual-media-type system, bulk moves can move a non-primary folder (e.g. ebooks)
             // while author.Path still points at the primary folder (e.g. audiobooks). Only revert
             // author.Path when it was previously updated to the destination.
@@ -118,7 +120,7 @@ namespace NzbDrone.Core.Books
                 if (!string.IsNullOrWhiteSpace(author.EbookPath) && author.EbookPath.PathEquals(destinationPath))
                 {
                     author.EbookPath = sourcePath;
-                    if (change?.SourceRootFolder != null) author.EbookRootFolderPath = change.SourceRootFolder;
+                    if (change != null) author.EbookRootFolderPath = change.SourceRootFolder;
                     updated = true;
                 }
             }
@@ -127,7 +129,7 @@ namespace NzbDrone.Core.Books
                 if (!string.IsNullOrWhiteSpace(author.AudiobookPath) && author.AudiobookPath.PathEquals(destinationPath))
                 {
                     author.AudiobookPath = sourcePath;
-                    if (change?.SourceRootFolder != null) author.AudiobookRootFolderPath = change.SourceRootFolder;
+                    if (change != null) author.AudiobookRootFolderPath = change.SourceRootFolder;
                     updated = true;
                 }
             }

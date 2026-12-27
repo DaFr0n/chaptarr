@@ -475,6 +475,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
             foreach (var bookGroup in bookGroups)
             {
+                // Held until the files are saved and replaced formats are removed, or the import is undone.
+                using var calibreLibraryUse = bookGroup.Any(decision => decision.Item?.Book?.MediaType == BookMediaType.Ebook ||
+                    (decision.Item?.Quality?.Quality is { } fileQuality && QualityMediaTypeHelper.IsEbookQuality(fileQuality)))
+                    ? CalibreLibraryLock.Shared.BeginImport() : null;
                 var pendingFileCommits = new List<PendingFileCommit>();
                 var groupRolledBack = false;
                 try

@@ -108,6 +108,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                     if (_metadataFailure == "unconfirmed") return (HttpStatusCode.OK, "");
                     _metadataWrites.Add(changes);
                 }
+                else
+                {
+                    // Calibre writes every field it is sent, so any other field would overwrite the book's own.
+                    Assert.That(changes.Properties().Select(x => x.Name), Is.SubsetOf(new[] { "added_formats", "removed_formats" }));
+                }
 
                 foreach (var format in changes["removed_formats"] as JArray ?? new JArray())
                 {

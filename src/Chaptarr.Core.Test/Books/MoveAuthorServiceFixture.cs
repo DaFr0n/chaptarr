@@ -229,23 +229,35 @@ namespace Chaptarr.Core.Test.Books
 
         [TestCase("old")]
         [TestCase("new")]
+        [TestCase("source")]
+        [TestCase("source/nested")]
+        [TestCase("target")]
         public void queued_move_stops_when_a_root_folder_became_a_calibre_library(string calibreRoot)
         {
             using var s = new Sandbox("ebook");
             var file = s.Track("Dune.epub");
             var original = file.Path;
+            var originalRoot = s.Author.EbookRootFolderPath;
             var move = AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, new List<RootFolder>
             {
                 new() { Path = s.P("old"), FolderType = FolderType.Ebook },
                 new() { Path = s.P("new"), FolderType = FolderType.Ebook }
             }, true).Single();
-            s.Roots.Add(new RootFolder { Path = s.P(calibreRoot), IsCalibreLibrary = true });
+            var path = calibreRoot.Split('/')[0] switch
+            {
+                "source" => s.Source,
+                "target" => s.Target,
+                _ => s.P(calibreRoot)
+            };
+            if (calibreRoot.EndsWith("/nested")) path = Path.Combine(path, "nested");
+            s.Roots.Add(new RootFolder { Path = path, IsCalibreLibrary = true });
 
             s.Service.Execute(move);
 
             Assert.That(File.Exists(original), Is.True);
             Assert.That(s.Events.Moves, Is.Zero);
             Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source));
+            Assert.That(s.Author.EbookRootFolderPath, Is.EqualTo(originalRoot));
         }
 
         [TestCase(true, false)]
