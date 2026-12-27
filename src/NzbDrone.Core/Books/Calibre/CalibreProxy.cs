@@ -39,7 +39,8 @@ namespace NzbDrone.Core.Books.Calibre
 
     public interface ICalibreProxy
     {
-        void AddFormat(BookFile file, CalibreSettings settings);
+        // Adds the file, or a copy of it kept elsewhere, as the format its path names.
+        void AddFormat(BookFile file, CalibreSettings settings, string contentPath = null);
         BookFile AddAndConvert(BookFile file, CalibreSettings settings);
         void DeleteBook(BookFile book, CalibreSettings settings);
         void DeleteBooks(List<BookFile> books, CalibreSettings settings);
@@ -208,10 +209,10 @@ namespace NzbDrone.Core.Books.Calibre
             _httpClient.Post(request);
         }
 
-        public void AddFormat(BookFile file, CalibreSettings settings)
+        public void AddFormat(BookFile file, CalibreSettings settings, string contentPath = null)
         {
             var format = Path.GetExtension(file.Path);
-            var bookData = Convert.ToBase64String(File.ReadAllBytes(file.Path));
+            var bookData = Convert.ToBase64String(File.ReadAllBytes(contentPath ?? file.Path));
 
             var payload = new CalibreChangesPayload
             {
@@ -343,10 +344,7 @@ namespace NzbDrone.Core.Books.Calibre
                     file.Size = fileInfo.Length;
                     file.Modified = fileInfo.LastWriteTimeUtc;
 
-                    if (file.Id > 0)
-                    {
-                        _mediaFileService.Update(file);
-                    }
+                    SaveTrackedFile(file);
                 }
 
                 if (embed)
@@ -534,12 +532,29 @@ namespace NzbDrone.Core.Books.Calibre
             file.Modified = current.LastWriteTimeUtc;
             if (file.MediaInfo != null) file.MediaInfo.TagRead = null;
 
-            if (file.Id > 0)
-            {
-                _mediaFileService.Update(file);
-            }
+            SaveTrackedFile(file);
 
             return changed;
+        }
+
+        // A long retag can outlast a change of library. Saving a whole row read before the change would
+        // bring back the id that the change cleared.
+        private void SaveTrackedFile(BookFile file)
+        {
+            if (file.Id <= 0)
+            {
+                return;
+            }
+
+            using var libraryUse = CalibreLibraryLock.Shared.BeginUse();
+            var stored = _mediaFileService.GetExisting(new[] { file.Id })?.FirstOrDefault();
+            if (stored != null && stored.CalibreId != file.CalibreId)
+            {
+                _logger.Debug("Not saving {0}; its Calibre book changed while its tags were written", file.Path);
+                return;
+            }
+
+            _mediaFileService.Update(file);
         }
 
         private CalibreBookData GetBookData(int calibreId, CalibreSettings settings)

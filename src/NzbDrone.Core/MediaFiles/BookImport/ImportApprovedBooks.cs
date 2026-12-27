@@ -1806,12 +1806,13 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     if (filesToReplace.Any())
                     {
                         var stageStopwatch = Stopwatch.StartNew();
+                        var importRoot = author.GetRootFolderForQuality(localBook.Quality.Quality);
                         foreach (var oldFile in filesToReplace)
                         {
                             // Preserve CalibreId from the replaced file when applicable.
                             // Another root folder can be another Calibre library, where the id is another book.
-                            if (bookFile.CalibreId == 0 && oldFile.CalibreId != 0 &&
-                                author.GetRootFolderForQuality(localBook.Quality.Quality) is { Length: > 0 } calibreRoot && calibreRoot.IsParentPath(oldFile.Path))
+                            var inImportLibrary = oldFile.CalibreId > 0 && importRoot.IsNotNullOrWhiteSpace() && importRoot.IsParentPath(oldFile.Path);
+                            if (bookFile.CalibreId == 0 && inImportLibrary)
                             {
                                 bookFile.CalibreId = oldFile.CalibreId;
                             }
@@ -1821,7 +1822,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 continue;
                             }
 
-                            var backupPath = GetUniqueUpgradeBackupPath(oldFile.Path);
+                            var backupPath = GetUniqueUpgradeBackupPath(oldFile.Path, inImportLibrary ? importRoot : null);
                             try
                             {
                                 File.Move(oldFile.Path, backupPath);
@@ -3491,9 +3492,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
         }
 
-        private static string GetUniqueUpgradeBackupPath(string originalPath)
+        // Calibre moves everything in a book's folder when the title changes, so a backup of its files
+        // belongs in the library's root folder.
+        private static string GetUniqueUpgradeBackupPath(string originalPath, string calibreRoot = null)
         {
-            var directory = Path.GetDirectoryName(originalPath);
+            var directory = calibreRoot ?? Path.GetDirectoryName(originalPath);
             if (string.IsNullOrWhiteSpace(directory))
             {
                 directory = Path.GetDirectoryName(Path.GetFullPath(originalPath)) ?? ".";
@@ -3501,7 +3504,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
             var fileName = Path.GetFileName(originalPath);
 
-            // Same directory ensures same volume so rename is atomic and fast.
+            // Same directory or root folder ensures same volume so rename is atomic and fast.
             for (var attempt = 0; attempt < 10; attempt++)
             {
                 var candidate = Path.Combine(directory, $"{fileName}.chaptarr-upgrade~{Guid.NewGuid():N}");
@@ -3580,7 +3583,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         try
                         {
                             var rootFolderPath = commit.Author?.GetRootFolderForQuality(commit.LocalBook.Quality.Quality);
-                            var oldFileDirectory = Path.GetDirectoryName(backupPath);
+                            var oldFileDirectory = Path.GetDirectoryName(oldFile.Path);
 
                             if (!string.IsNullOrWhiteSpace(rootFolderPath) && !string.IsNullOrWhiteSpace(oldFileDirectory))
                             {
@@ -3787,6 +3790,19 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     if (blockedDestinationPath.IsNotNullOrWhiteSpace() && oldFile.Path.PathEquals(blockedDestinationPath))
                     {
                         _logger.Error("[CLEAN-IMPORT] Retaining staged backup because the failed destination could not be cleared: {0}", backupPath);
+                        continue;
+                    }
+
+                    if (oldFile.CalibreId > 0 && !Directory.Exists(Path.GetDirectoryName(oldFile.Path)))
+                    {
+                        // Calibre renamed the book's folder during the failed import.
+                        var restoredPath = _bookFileMover.RestoreCalibreFormat(oldFile, backupPath);
+                        if (restoredPath.IsNotNullOrWhiteSpace())
+                        {
+                            oldFile.Path = restoredPath;
+                            _mediaFileService.Update(oldFile);
+                        }
+
                         continue;
                     }
 

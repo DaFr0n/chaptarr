@@ -160,6 +160,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
             }
 
+            public string RestoreCalibreFormat(BookFile file, string backupPath) => throw new System.NotImplementedException();
+
             public bool RollbackCalibreImport(NzbDrone.Core.Parser.Model.LocalBook localBook) => false;
         }
 

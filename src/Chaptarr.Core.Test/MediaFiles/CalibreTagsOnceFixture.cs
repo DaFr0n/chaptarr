@@ -45,7 +45,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Directory.Delete(_directory, true);
         }
 
-        private CalibreProxy CreateProxy()
+        private CalibreProxy CreateProxy(IMediaFileService media = null)
         {
             var bookJson = new
             {
@@ -84,7 +84,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMapCoversToLocal>((m, a) => m.Name == nameof(IMapCoversToLocal.ReadLocalBookCover) ? (Ready: false, Data: (byte[])null) : throw new AssertionException(m.Name)),
                 Proxy<IRemotePathMappingService>((m, a) => a[1]),
                 Proxy<IRootFolderWatchingService>((m, a) => null),
-                Proxy<IMediaFileService>((m, a) => null),
+                media ?? Proxy<IMediaFileService>((m, a) => null),
                 Proxy<IConfigService>((m, a) => m.Name == "get_EmbedMetadata" ? (object)false : throw new AssertionException(m.Name)),
                 Proxy<ICacheManager>((m, a) => m.Name == nameof(ICacheManager.GetCache) ? Proxy<ICached<CalibreBook>>((cm, ca) => null) : throw new AssertionException(m.Name)),
                 Proxy<IFileMutationSafetyService>((m, a) => throw new AssertionException(m.Name)),
@@ -122,6 +122,25 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_setFieldsBodies, Has.Count.EqualTo(1));
             Assert.That(HasTags(_setFieldsBodies[0]), Is.False, _setFieldsBodies[0]);
             Assert.That(_setFieldsBodies[0], Does.Contain("\"title\""), "Other metadata must still be written");
+        }
+
+        [TestCase(7, 1)]
+        [TestCase(0, 0)]
+        public void retag_does_not_bring_back_an_id_that_a_library_change_cleared(int storedId, int saves)
+        {
+            var saved = 0;
+            var file = CreateFile(7);
+            file.Id = 5;
+            var media = Proxy<IMediaFileService>((m, a) =>
+            {
+                if (m.Name == nameof(IMediaFileService.GetExisting)) return new List<BookFile> { new() { Id = 5, CalibreId = storedId } };
+                saved++;
+                return null;
+            });
+
+            CreateProxy(media).SetFields(file, Settings(tagsOnce: false));
+
+            Assert.That(saved, Is.EqualTo(saves));
         }
 
         [Test]

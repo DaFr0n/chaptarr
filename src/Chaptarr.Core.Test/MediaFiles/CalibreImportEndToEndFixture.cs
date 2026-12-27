@@ -78,7 +78,10 @@ namespace Chaptarr.Core.Test.MediaFiles
         private string BookJson(int id) => new
         {
             application_id = id,
-            format_metadata = _calibre[id].ToDictionary(x => x.Key, x => new { path = x.Value, size = new FileInfo(x.Value).Length, mtime = File.GetLastWriteTimeUtc(x.Value) })
+            // Calibre still lists a format whose file is gone, but without a path.
+            format_metadata = _calibre[id].ToDictionary(x => x.Key, x => File.Exists(x.Value)
+                ? (object)new { path = x.Value, size = new FileInfo(x.Value).Length, mtime = File.GetLastWriteTimeUtc(x.Value) }
+                : new { })
         }.ToJson();
 
         private (HttpStatusCode Status, string Content) Answer(HttpRequest request)
@@ -128,7 +131,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return (HttpStatusCode.OK, "{\"" + id + "\":" + BookJson(id) + "}");
             }
 
-            if (url.Contains("/ajax/book/")) return (HttpStatusCode.OK, BookJson(id));
+            if (url.Contains("/ajax/book/")) return _calibre.ContainsKey(id) ? (HttpStatusCode.OK, BookJson(id)) : (HttpStatusCode.NotFound, "No book with id: " + id);
 
             throw new AssertionException("Unexpected Calibre request " + url);
         }
@@ -141,6 +144,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var request = (HttpRequest)a[0];
                 var answer = Answer(request);
                 var response = new HttpResponse(request, new HttpHeader { ContentType = "application/json" }, answer.Content, answer.Status);
+                if (m.IsGenericMethod && response.HasHttpError) throw new HttpException(response);
                 return m.IsGenericMethod ? Activator.CreateInstance(m.ReturnType, response) : response;
             });
             var watcher = Proxy<IRootFolderWatchingService>((m, a) => null);
@@ -264,6 +268,47 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(_calibre[ExistingId].Keys, Is.EquivalentTo(new[] { "mobi", "epub" }));
             Assert.That(File.ReadAllText(_calibre[ExistingId]["epub"]), Is.EqualTo("epub added in calibre"));
+            Assert.That(Directory.GetFiles(_library), Is.Empty, "The backup is removed once it is back in Calibre");
+        }
+
+        [Test]
+        public void upgrade_of_a_book_deleted_in_calibre_adds_it_again()
+        {
+            var (file, local) = CreateImport(ExistingId);
+
+            var result = CreateService().MoveBookFile(file, local);
+
+            Assert.That(_calibre.Keys, Is.EqualTo(new[] { 12 }));
+            Assert.That((result.CalibreId, result.Path), Is.EqualTo((12, _calibre[12]["epub"])));
+            Assert.That(local.CalibreImport.CreatedBook, Is.True);
+        }
+
+        [Test]
+        public void upgrade_keeps_a_converted_format_after_calibre_renamed_the_folder()
+        {
+            _root.CalibreSettings.OutputFormat = "azw3";
+            Store(ExistingId, "epub", Encoding.UTF8.GetBytes("new epub"));
+            Store(ExistingId, "azw3", Encoding.UTF8.GetBytes("converted from the new epub"));
+            var replaced = new BookFile { Path = Path.Combine(_library, "Frank Herbert", "Old Title (40)", "Old Title.azw3"), CalibreId = ExistingId };
+
+            CreateService().RemoveReplacedCalibreFormat(replaced, new BookFile { Path = _calibre[ExistingId]["epub"], CalibreId = ExistingId });
+
+            Assert.That(_calibre[ExistingId].Keys, Is.EquivalentTo(new[] { "epub", "azw3" }));
+        }
+
+        [Test]
+        public void old_file_goes_back_through_calibre_as_its_own_format()
+        {
+            Store(ExistingId, "epub", Encoding.UTF8.GetBytes("other format"));
+            var backup = Path.Combine(_library, "Old Title.mobi.chaptarr-upgrade~1");
+            File.WriteAllText(backup, "old mobi");
+            var file = new BookFile { Path = Path.Combine(_library, "Frank Herbert", "Old Title (40)", "Old Title.mobi"), CalibreId = ExistingId };
+
+            var path = CreateService().RestoreCalibreFormat(file, backup);
+
+            Assert.That(path, Is.EqualTo(_calibre[ExistingId]["mobi"]));
+            Assert.That(File.ReadAllText(path), Is.EqualTo("old mobi"));
+            Assert.That(File.Exists(backup), Is.False);
         }
 
         [Test]

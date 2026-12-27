@@ -48,7 +48,7 @@ namespace NzbDrone.Core.RootFolders
         // Saves run one at a time, so each compares its library with the one that is really stored.
         private readonly object _updateLock = new object();
 
-        // How long a changed Calibre library waits for imports, scans and moves that are still running.
+        // How long a changed Calibre library waits for imports, scans, moves and deletions that are still running.
         public TimeSpan LibraryChangeTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
         public RootFolderService(IRootFolderRepository rootFolderRepository,
@@ -222,7 +222,7 @@ namespace NzbDrone.Core.RootFolders
                     if (change == null)
                     {
                         throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
-                            "The Calibre library cannot be changed while books are being imported, scanned or moved. Try again when that has finished.") });
+                            "The Calibre library cannot be changed while books are being imported, scanned, moved or deleted. Try again when that has finished.") });
                     }
 
                     _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
@@ -269,6 +269,12 @@ namespace NzbDrone.Core.RootFolders
             }
 
             _rootFolderRepository.Delete(id);
+
+            if (rootFolder?.IsCalibreLibrary == true)
+            {
+                // A parent root folder can keep these files. Without Calibre they are ordinary files again.
+                _rootFolderRepository.ClearCalibreIds(rootFolder.Path);
+            }
         }
 
         public RootFolder Get(int id)

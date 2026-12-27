@@ -3,7 +3,7 @@ using System.Threading;
 
 namespace NzbDrone.Core.Books.Calibre
 {
-    // Imports and scans read a Calibre id and save it with a file, and author moves check for a library
+    // Imports, scans and deletions read a Calibre id and use it later, and author moves check for a library
     // before moving files. A root folder must not switch library in between, or the id would name one of
     // the new library's books.
     public class CalibreLibraryLock

@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using NLog;
 using NzbDrone.Common;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.EnsureThat;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
+using NzbDrone.Common.Http;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Configuration;
@@ -31,6 +33,7 @@ namespace NzbDrone.Core.MediaFiles
         void RemoveReplacedCalibreFormat(BookFile replacedFile, BookFile newFile);
         bool RollbackCalibreImport(LocalBook localBook);
         void CompleteCalibreImport(LocalBook localBook);
+        string RestoreCalibreFormat(BookFile file, string backupPath);
     }
 
     public sealed class BookFileMovePlan
@@ -403,11 +406,17 @@ namespace NzbDrone.Core.MediaFiles
 
             var importedFormat = Path.GetExtension(sourcePath).TrimStart('.');
             var originalCalibreId = bookFile.CalibreId;
+            var existingBook = originalCalibreId > 0 ? GetExistingCalibreBook(originalCalibreId, rootFolder.CalibreSettings) : null;
+            if (existingBook == null)
+            {
+                bookFile.CalibreId = 0;
+            }
+
             var undo = new CalibreImportUndo
             {
                 Settings = rootFolder.CalibreSettings,
-                CalibreId = originalCalibreId,
-                CreatedBook = originalCalibreId <= 0,
+                CalibreId = bookFile.CalibreId,
+                CreatedBook = existingBook == null,
                 SourcePath = sourcePath,
                 DeleteSource = deleteSource && !rootFolder.Path.IsParentPath(sourcePath)
             };
@@ -415,7 +424,7 @@ namespace NzbDrone.Core.MediaFiles
             if (!undo.CreatedBook)
             {
                 // Only formats this import adds may be removed again.
-                var existingFormats = _calibre.GetBook(originalCalibreId, rootFolder.CalibreSettings)?.Formats ?? new Dictionary<string, CalibreBookFormat>();
+                var existingFormats = existingBook.Formats ?? new Dictionary<string, CalibreBookFormat>();
                 undo.AddedFormats = (rootFolder.CalibreSettings.OutputFormat ?? string.Empty)
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Append(importedFormat)
@@ -426,10 +435,10 @@ namespace NzbDrone.Core.MediaFiles
 
                 // Calibre overwrites a format it already has. A tracked one was moved aside by the
                 // import; any other needs its own copy to survive a failure.
-                var replacedPath = existingFormats.FirstOrDefault(x => x.Key.Equals(importedFormat, StringComparison.OrdinalIgnoreCase)).Value?.Path;
-                if (replacedPath.IsNotNullOrWhiteSpace() && _diskProvider.FileExists(replacedPath))
+                var replacedPath = GetFormatPath(existingBook, importedFormat);
+                if (replacedPath != null && _diskProvider.FileExists(replacedPath))
                 {
-                    var backupPath = Path.Combine(Path.GetTempPath(), $"chaptarr-calibre-{Guid.NewGuid():N}{Path.GetExtension(replacedPath)}");
+                    var backupPath = Path.Combine(rootFolder.Path, $"{Path.GetFileName(replacedPath)}.chaptarr-upgrade~{Guid.NewGuid():N}");
                     _diskProvider.CopyFile(replacedPath, backupPath);
                     undo.ReplacedFormatBackup = backupPath;
                 }
@@ -444,12 +453,8 @@ namespace NzbDrone.Core.MediaFiles
                 // Track the format this import added, at the path Calibre reports for it. SetFields leaves
                 // the download path in place when Chaptarr cannot see the stored file.
                 var calibreBook = _calibre.GetBook(bookFile.CalibreId, rootFolder.CalibreSettings);
-                var importedPath = calibreBook?.Formats?
-                    .Where(x => x.Key.Equals(importedFormat, StringComparison.OrdinalIgnoreCase))
-                    .Select(x => x.Value?.Path)
-                    .FirstOrDefault(x => x.IsNotNullOrWhiteSpace());
-
-                if (importedPath.IsNotNullOrWhiteSpace())
+                var importedPath = GetFormatPath(calibreBook, importedFormat);
+                if (importedPath != null)
                 {
                     bookFile.Path = importedPath;
                 }
@@ -478,6 +483,41 @@ namespace NzbDrone.Core.MediaFiles
 
             localBook.CalibreImport = undo;
             return bookFile;
+        }
+
+        // Null when the book was deleted in Calibre, so an import can add it again instead of failing.
+        private CalibreBook GetExistingCalibreBook(int calibreId, CalibreSettings settings)
+        {
+            try
+            {
+                return _calibre.GetBook(calibreId, settings);
+            }
+            catch (CalibreException ex) when (HttpTransportErrors.GetStatusCode(exception: CalibreLibraryGate.Unwrap(ex)) == HttpStatusCode.NotFound)
+            {
+                _logger.Debug("Calibre no longer has book {0}", calibreId);
+                return null;
+            }
+        }
+
+        private static string GetFormatPath(CalibreBook book, string format)
+        {
+            var path = book?.Formats?.FirstOrDefault(x => x.Key.Equals(format, StringComparison.OrdinalIgnoreCase)).Value?.Path;
+            return path.IsNullOrWhiteSpace() ? null : path;
+        }
+
+        // Puts back a file whose folder Calibre renamed during a failed upgrade. Returns its new path.
+        public string RestoreCalibreFormat(BookFile file, string backupPath)
+        {
+            var rootFolder = _rootFolderService.GetBestRootFolder(file.Path);
+            if (rootFolder?.IsCalibreLibrary != true || rootFolder.CalibreSettings == null)
+            {
+                throw new CalibreException($"'{file.Path}' is not in a Calibre library");
+            }
+
+            _calibre.AddFormat(file, rootFolder.CalibreSettings, backupPath);
+            var path = GetFormatPath(_calibre.GetBook(file.CalibreId, rootFolder.CalibreSettings), Path.GetExtension(file.Path).TrimStart('.'));
+            _diskProvider.DeleteFile(backupPath);
+            return path;
         }
 
         // Undoes a Calibre import whose database commit failed, so a retry starts clean
@@ -520,7 +560,8 @@ namespace NzbDrone.Core.MediaFiles
 
                     if (undo.ReplacedFormatBackup != null)
                     {
-                        _calibre.AddFormat(new BookFile { CalibreId = undo.CalibreId, Path = undo.ReplacedFormatBackup }, undo.Settings);
+                        // The import replaced a file of its own format.
+                        _calibre.AddFormat(new BookFile { CalibreId = undo.CalibreId, Path = undo.SourcePath }, undo.Settings, undo.ReplacedFormatBackup);
                         DeleteReplacedFormatBackup(undo);
                     }
                 }
@@ -612,11 +653,13 @@ namespace NzbDrone.Core.MediaFiles
                     return;
                 }
 
-                // The import moved the old file away first, so a converted format that is back at this
-                // path was made from the new file.
+                // The import moved the old file away first, so a converted format that Calibre has a file
+                // for was made from the new one. Its path can differ, as Calibre renames changed titles.
                 var isConverted = (rootFolder.CalibreSettings.OutputFormat ?? string.Empty)
                     .Split(',', StringSplitOptions.TrimEntries).Contains(oldFormat, StringComparer.OrdinalIgnoreCase);
-                if (isConverted && sameCalibreBook && _diskProvider.FileExists(replacedFile.Path))
+                if (isConverted && sameCalibreBook &&
+                    GetFormatPath(GetExistingCalibreBook(replacedFile.CalibreId, rootFolder.CalibreSettings), oldFormat) is { } convertedPath &&
+                    _diskProvider.FileExists(convertedPath))
                 {
                     _logger.Debug("Keeping {0} in Calibre book {1}; it was converted from the new file", oldFormat, replacedFile.CalibreId);
                     return;

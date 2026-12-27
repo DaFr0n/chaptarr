@@ -169,6 +169,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private sealed class StubMoveBookFiles : IMoveBookFiles
         {
             public string DestinationPath { get; set; }
+            public Action OnMove { get; set; }
             public int MoveCalls { get; private set; }
 
             public BookFileMovePlan GetOrganizeDestination(BookFile bookFile, Author author, bool moveToCanonicalAuthorFolder, RenameBatchContext renameBatchContext = null) => throw new NotImplementedException();
@@ -177,6 +178,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public BookFile MoveBookFile(BookFile bookFile, LocalBook localBook)
             {
                 MoveCalls++;
+                OnMove?.Invoke();
                 bookFile.Path = DestinationPath;
                 return bookFile;
             }
@@ -191,6 +193,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             public void CompleteCalibreImport(LocalBook localBook)
             {
             }
+
+            public Func<BookFile, string, string> Restore { get; set; }
+            public string RestoreCalibreFormat(BookFile file, string backupPath) => Restore(file, backupPath);
 
             public bool RollbackCalibreImport(LocalBook localBook) => false;
 
@@ -1265,6 +1270,55 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(import.Results.Single().Result, Is.EqualTo(expected), string.Join("; ", import.Results.Single().Errors));
             Assert.That(import.Results.Single().Errors.Any(error => error.Contains("library was changed")), Is.EqualTo(expected == ImportResultType.Skipped));
             Assert.That(mover.MoveCalls, Is.EqualTo(expected == ImportResultType.Imported ? 1 : 0));
+        }
+
+        [Test]
+        public void failed_calibre_upgrade_keeps_the_old_file_when_calibre_renamed_its_folder()
+        {
+            var library = CreateTemporaryUpgradeDirectory();
+            try
+            {
+                var context = CreateExistingEbookContext();
+                context.Author.EbookRootFolderPath = library;
+                var bookFolder = Path.Combine(library, "Riley Sager", "Old Title (12)");
+                var renamedFolder = Path.Combine(library, "Riley Sager", "New Title (12)");
+                Directory.CreateDirectory(bookFolder);
+                var oldFile = CreateExistingEbookFile(context.Edition, Path.Combine(bookFolder, "old.epub"), 8101);
+                oldFile.CalibreId = 12;
+                File.WriteAllText(oldFile.Path, "old epub");
+                var mediaFiles = new StubMediaFileService();
+                mediaFiles.FilesByBook.Add(oldFile);
+                var restored = Path.Combine(renamedFolder, "new.epub");
+                var mover = new StubMoveBookFiles
+                {
+                    DestinationPath = restored,
+                    OnMove = () =>
+                    {
+                        // Calibre takes everything in the folder along.
+                        Directory.Move(bookFolder, renamedFolder);
+                        Assert.That(Directory.GetFiles(renamedFolder), Is.Empty, "The backup must not be in the book's folder");
+                        throw new IOException("Calibre failed after the rename");
+                    },
+                    Restore = (file, backup) =>
+                    {
+                        File.Move(backup, restored);
+                        return restored;
+                    }
+                };
+
+                var import = ImportExistingEbook(mediaFiles, new CapturingEventAggregator(), context.Author, context.Book, context.Edition, Path.Combine(library, "..", "download.epub"),
+                    existingFile: false, bookFileMover: mover, importMode: ImportMode.Move);
+
+                Assert.That(import.Results.Single().Result, Is.Not.EqualTo(ImportResultType.Imported));
+                Assert.That(mover.MoveCalls, Is.EqualTo(1));
+                Assert.That(File.ReadAllText(restored), Is.EqualTo("old epub"));
+                Assert.That(mediaFiles.UpdatedFiles.Single().Path, Is.EqualTo(restored));
+                Assert.That(Directory.GetFiles(library), Is.Empty);
+            }
+            finally
+            {
+                Directory.Delete(library, true);
+            }
         }
 
         [Test]

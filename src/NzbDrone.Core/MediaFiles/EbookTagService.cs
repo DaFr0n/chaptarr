@@ -7,6 +7,7 @@ using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
 using NLog;
+using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Common.Instrumentation.Extensions;
 using NzbDrone.Core.Books;
@@ -555,7 +556,7 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var textInfo = CultureInfo.InvariantCulture.TextInfo;
-            var genres = book.Genres.Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
+            var genres = (book.Genres ?? new List<string>()).Where(x => x.IsNotNullOrWhiteSpace()).Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
 
             var newTags = new CalibreBook
             {
@@ -566,7 +567,7 @@ namespace NzbDrone.Core.MediaFiles
                 Languages = new List<string> { edition.Language.CanonicalizeLanguage() },
                 Tags = genres,
                 Comments = edition.Overview,
-                Rating = (int)(edition.Ratings.Value * 2) / 2.0,
+                Rating = (int)((edition.Ratings?.Value ?? 0) * 2) / 2.0,
                 Identifiers = new Dictionary<string, string>
                 {
                     { "isbn", BookEditionIdentity.GetTagIsbn(edition) },

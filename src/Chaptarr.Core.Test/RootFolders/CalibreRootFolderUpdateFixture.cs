@@ -36,7 +36,7 @@ namespace Chaptarr.Core.Test.RootFolders
             root.CalibreSettings = calibre ? new CalibreSettings { Host = host, Library = library } : null;
         }
 
-        private static (int Inside, int Outside, List<Command> Pushed) Change(bool postgres, bool before, bool after, string library = "books", string host = "localhost", bool diskFails = false)
+        private static (int Inside, int Outside, List<Command> Pushed) Change(bool postgres, bool before, bool after, string library = "books", string host = "localhost", bool diskFails = false, bool remove = false)
         {
             (int, int, List<Command>) result = default;
             DualDatabaseFixture.Run(postgres, database =>
@@ -69,6 +69,13 @@ namespace Chaptarr.Core.Test.RootFolders
                         return null;
                     }),
                     LogManager.GetCurrentClassLogger());
+
+                if (remove)
+                {
+                    service.Remove(root.Id);
+                    result = (files.Get(inside.Id).CalibreId, files.Get(outside.Id).CalibreId, pushed);
+                    return;
+                }
 
                 var changed = roots.Get(root.Id);
                 SetCalibre(changed, after, library, host);
@@ -107,6 +114,13 @@ namespace Chaptarr.Core.Test.RootFolders
             var result = Change(postgres, before: true, after: true, library, host);
             Assert.That((result.Inside, result.Outside), Is.EqualTo((0, 12)));
             Assert.That(result.Pushed.Single(), Is.TypeOf<RescanFoldersCommand>());
+        }
+
+        [Test]
+        public void removing_a_calibre_root_folder_clears_ids_of_files_a_parent_keeps()
+        {
+            var result = Change(false, before: true, after: true, remove: true);
+            Assert.That((result.Inside, result.Outside), Is.EqualTo((0, 12)));
         }
 
         [Test]
