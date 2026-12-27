@@ -132,7 +132,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMediaFileAttributeService>(Throw),
                 Proxy<IEventAggregator>(Throw),
                 Proxy<IConfigService>(Throw),
-                Proxy<IFileMutationSafetyService>(Throw),
                 LogManager.GetCurrentClassLogger(),
                 rootFolderService: Proxy<IRootFolderService>((m, a) => m.Name == nameof(IRootFolderService.GetBestRootFolder) ? _calibreRoot : throw new AssertionException(m.Name)),
                 calibre: calibre);

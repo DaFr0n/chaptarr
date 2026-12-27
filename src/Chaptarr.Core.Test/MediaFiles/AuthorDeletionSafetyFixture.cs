@@ -4,14 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Tasks;
-using System.Runtime.CompilerServices;
+using Chaptarr.Api.V1.Author;
+using Chaptarr.Http.Middleware;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Chaptarr.Http.Middleware;
-using Chaptarr.Http.REST;
-using Chaptarr.Api.V1.Author;
 using NLog;
 using NUnit.Framework;
 using NzbDrone.Common.Cache;
@@ -25,15 +24,15 @@ using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.Extras.Files;
 using NzbDrone.Core.Extras.Metadata.Files;
+using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Events;
-using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.Messaging.Events;
-using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Notifications;
-using NzbDrone.Core.Notifications.Plex.Server;
 using NzbDrone.Core.Notifications.Plex.PlexTv;
+using NzbDrone.Core.Notifications.Plex.Server;
 using NzbDrone.Core.Notifications.Subsonic;
+using NzbDrone.Core.RootFolders;
 
 namespace Chaptarr.Core.Test.MediaFiles
 {
@@ -76,6 +75,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<string> DeletedFolders { get; } = new();
             public List<(List<BookFile> Files, CalibreSettings Settings)> CalibreCalls { get; } = new();
             public bool FailCalibre { get; set; }
+            public int FailCalibreId { get; set; }
             public bool FailExclusion { get; set; }
             public bool FailAuthorDelete { get; set; }
             public bool FailExclusionValidation { get; set; }
@@ -125,6 +125,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     switch (m.Name)
                     {
                         case nameof(IMediaFileService.GetFilePathOwnership): return Files.ToList();
+                        case nameof(IMediaFileService.GetFilesWithBasePath): return Files.Where(file => ((string)a[0]).IsParentPath(file.Path)).ToList();
                         case nameof(IMediaFileService.Update): return a[0];
                         case nameof(IMediaFileService.Get): return Files.Where(file => ((IEnumerable<int>)a[0]).Contains(file.Id)).ToList();
                         case nameof(IMediaFileService.GetFilesByBooks):
@@ -197,9 +198,17 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     if (m.Name == nameof(ICalibreProxy.RemoveFormats))
                     {
-                        if (FailCalibre) throw new IOException("Synthetic Calibre failure");
+                        if (FailCalibre || (int)a[0] == FailCalibreId) throw new IOException("Synthetic Calibre failure");
                         RemovedFormats.Add(((int)a[0], ((IEnumerable<string>)a[1]).ToList()));
                         return null;
+                    }
+                    if (m.Name == nameof(ICalibreProxy.GetBook))
+                    {
+                        return new CalibreBook
+                        {
+                            Id = (int)a[0],
+                            Formats = new Dictionary<string, CalibreBookFormat> { { "epub", new CalibreBookFormat() }, { "azw3", new CalibreBookFormat() } }
+                        };
                     }
                     if (m.Name != nameof(ICalibreProxy.DeleteBooks)) throw new NotImplementedException(m.Name);
                     CalibreCalls.Add((((List<BookFile>)a[0]).ToList(), (CalibreSettings)a[1]));
@@ -771,6 +780,20 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void scoped_calibre_delete_also_removes_formats_converted_from_the_last_tracked_ebook()
+        {
+            using var s = new Sandbox();
+            s.Root("calibre", true).CalibreSettings.OutputFormat = "azw3";
+            var author = s.Author(@"calibre\Frank Herbert");
+            author.GoodreadsAuthorId = "gr:58";
+            s.Track(author, @"calibre\Frank Herbert\Dune.epub", 7);
+            s.Service.DeleteAuthors(new List<int> { author.Id }, true, mediaType: BookMediaType.Ebook);
+            Assert.That(s.RemovedFormats, Has.Count.EqualTo(1));
+            Assert.That(s.RemovedFormats[0].Id, Is.EqualTo(7));
+            Assert.That(s.RemovedFormats[0].Formats, Is.EquivalentTo(new[] { "EPUB", "AZW3" }));
+        }
+
+        [Test]
         public void scoped_calibre_delete_removes_only_the_selected_format()
         {
             using var s = new Sandbox();
@@ -1241,6 +1264,24 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(s.CalibreCalls.Single(c => c.Settings == two.CalibreSettings).Files, Is.EqualTo(new[] { second }));
             Assert.That(File.Exists(audio.Path), Is.False);
             Assert.That(File.Exists(first.Path) && File.Exists(second.Path), Is.True, "Calibre owns physical removal, not the filesystem deleter");
+        }
+
+        [Test]
+        public void scoped_calibre_deletion_names_the_failed_book_and_completed_count()
+        {
+            using var s = new Sandbox(); s.Root("media", true);
+            var author = s.Author(@"media\A");
+            s.Track(author, @"media\A\One.epub", 7);
+            s.Track(author, @"media\A\Two.epub", 8);
+            s.Track(author, @"media\A\Three.epub", 9);
+            s.FailCalibreId = 8;
+            var error = Assert.Throws<CalibreException>(() => s.Service.DeleteAuthors(new List<int> { author.Id }, true, mediaType: BookMediaType.Ebook));
+            Assert.That(error.Message, Does.Contain("Calibre book 8").And.Contain("already removed in this Calibre library: 1 of 3").And.Contain("Synthetic Calibre failure"));
+            Assert.That(error.InnerException.Message, Is.EqualTo("Synthetic Calibre failure"));
+            Assert.That(s.RemovedFormats.Select(item => item.Item1), Is.EqualTo(new[] { 7 }));
+            Assert.That(s.Authors, Does.Contain(author));
+            Assert.That(s.Files, Has.Count.EqualTo(3));
+            Assert.That(s.Events.Published.OfType<AuthorDeletedEvent>(), Is.Empty);
         }
 
         [TestCase(false)]
