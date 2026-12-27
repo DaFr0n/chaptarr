@@ -424,8 +424,8 @@ namespace NzbDrone.Core.MediaFiles
                 bookFile = _calibre.AddAndConvert(bookFile, rootFolder.CalibreSettings);
                 undo.CalibreId = bookFile.CalibreId;
 
-                // SetFields tracks the library's original (oldest) format. When a new format was added to
-                // an existing Calibre book, point the tracked file at the format this import added.
+                // Track the format this import added, at the path Calibre reports for it. SetFields leaves
+                // the download path in place when Chaptarr cannot see the stored file.
                 var calibreBook = _calibre.GetBook(bookFile.CalibreId, rootFolder.CalibreSettings);
                 var importedPath = calibreBook?.Formats?
                     .Where(x => x.Key.Equals(importedFormat, StringComparison.OrdinalIgnoreCase))
