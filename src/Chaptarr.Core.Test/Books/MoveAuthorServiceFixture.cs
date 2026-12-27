@@ -225,6 +225,25 @@ namespace Chaptarr.Core.Test.Books
             }
         }
 
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void files_are_never_moved_into_or_out_of_a_calibre_library(bool fromCalibre, bool toCalibre)
+        {
+            using var s = new Sandbox("ebook");
+            var roots = new List<RootFolder>
+            {
+                new() { Path = s.P("old"), FolderType = FolderType.Ebook, IsCalibreLibrary = fromCalibre },
+                new() { Path = s.P("new"), FolderType = FolderType.Ebook, IsCalibreLibrary = toCalibre }
+            };
+
+            var error = Assert.Throws<FluentValidation.ValidationException>(() => AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, roots, true));
+
+            Assert.That(error.Errors.Single().PropertyName, Is.EqualTo("EbookFolder"));
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source), "A refused move must not change the author");
+            Assert.That(AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, roots, false), Is.Empty);
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Target));
+        }
+
         [Test]
         public void explicit_ebook_only_move_does_not_create_an_audiobook_path()
         {

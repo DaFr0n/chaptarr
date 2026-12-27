@@ -13,7 +13,6 @@ using FluentValidation.Results;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NLog;
-using NzbDrone.Common;
 using NzbDrone.Common.Cache;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
@@ -638,20 +637,6 @@ namespace NzbDrone.Core.Books.Calibre
             }
         }
 
-        private static IEnumerable<string> GetTextFormatPaths(CalibreBook book) =>
-            (book.Formats ?? new Dictionary<string, CalibreBookFormat>())
-                .Where(x => x.Value?.Path.IsNotNullOrWhiteSpace() == true && MediaFileExtensions.TextExtensions.Contains("." + x.Key))
-                .Select(x => x.Value.Path);
-
-        private HashSet<string> GetTrackedFormatPaths(IEnumerable<CalibreBook> books)
-        {
-            // A book with one format has no choice to make, so most libraries need no lookup.
-            var paths = books.Select(book => GetTextFormatPaths(book).ToList()).Where(x => x.Count > 1).SelectMany(x => x).ToList();
-            return paths.Count == 0
-                ? new HashSet<string>(PathEqualityComparer.Instance)
-                : _mediaFileService.GetFileWithPath(paths).Select(x => x.Path).ToHashSet(PathEqualityComparer.Instance);
-        }
-
         public List<string> GetAllBookFilePaths(CalibreSettings settings)
         {
             var timer = Stopwatch.StartNew();
@@ -666,28 +651,15 @@ namespace NzbDrone.Core.Books.Calibre
                 foreach (var page in ids.Chunk(PageSize))
                 {
                     pageIndex++;
-                    var books = GetBooks(page.ToList(), settings);
-                    var trackedPaths = GetTrackedFormatPaths(books);
-                    foreach (var book in books)
+                    foreach (var book in GetBooks(page.ToList(), settings))
                     {
                         bookCount++;
                         // GetBooks maps each format once; do not map an already-local path again.
-                        // Report the formats Chaptarr already tracks, or a scan would add another format,
-                        // such as one Calibre converted, as a second file of the same book.
-                        var localPaths = GetTextFormatPaths(book).Where(trackedPaths.Contains).ToList();
-                        if (localPaths.Count == 0)
-                        {
-                            var originalPath = GetOriginalFormat(book.Formats);
-                            if (originalPath == null) continue;
-                            localPaths.Add(originalPath);
-                        }
-
-                        foreach (var localPath in localPaths)
-                        {
-                            result.Add(localPath);
-                            // The scan importer consumes this identity cache until scans resolve Calibre IDs themselves.
-                            _bookCache.Set(localPath, book);
-                        }
+                        var localPath = GetOriginalFormat(book.Formats);
+                        if (localPath == null) continue;
+                        result.Add(localPath);
+                        // The scan importer consumes this identity cache until scans resolve Calibre IDs themselves.
+                        _bookCache.Set(localPath, book);
                     }
                 }
                 completed = true;
