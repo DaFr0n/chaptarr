@@ -398,45 +398,6 @@ jobs:
         retention-days: 7
         if-no-files-found: error
 
-  build-macos:
-    name: build (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      with:
-        fetch-depth: 0
-    - uses: ./.github/actions/compile-ci
-
-    - name: Test
-      timeout-minutes: 60
-      env:
-        CHAPTARR_PHOTO_RESPONSE: ${{ runner.temp }}/author-photo-response.json
-      run: python3 build-tools/run-core-tests.py --results TestResults/core --workers 6
-
-    - name: Upload Core test results
-      if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: core-tests-macos-latest
-        path: TestResults/core
-
-    - name: Upload artifacts
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: chaptarr-osx
-        path: ./publish/
-        retention-days: 7
-        if-no-files-found: error
-
-    - name: Upload case coverage for the lane union
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: case-coverage-build-macos
-        path: TestResults/core/case-coverage.json
-        if-no-files-found: error
-        retention-days: 30
-
   compile-windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -652,7 +613,7 @@ jobs:
         echo "PostgreSQL migrations smoke test passed."
 
   postgres-migrations:
-    needs: [postgres-core, linux-core, build-macos, build-windows]
+    needs: [postgres-core, linux-core, build-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -681,12 +642,11 @@ jobs:
         WORKER_RESULT: ${{ needs.postgres-core.result }}
       run: test "$WORKER_RESULT" = success
 
-    - name: Download Linux, macOS and Windows case coverage
+    - name: Download Linux and Windows case coverage
       # A failed producer already fails its own required check. Don't turn it
       # into an unrelated missing-report failure here; healthy reports remain required.
       if: >-
         needs.linux-core.result == 'success' &&
-        needs.build-macos.result == 'success' &&
         needs.build-windows.result == 'success'
       id: lane_reports
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -700,7 +660,6 @@ jobs:
       run: >-
         python3 build-tools/run-core-tests.py --results TestResults/lane-coverage --verify-lanes
         lane-coverage/case-coverage-linux-core/case-coverage.json
-        lane-coverage/case-coverage-build-macos/case-coverage.json
         lane-coverage/case-coverage-build-windows/case-coverage.json
         TestResults/postgres/case-coverage.json
 

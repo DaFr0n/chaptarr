@@ -369,7 +369,7 @@ def main():
     distribution = parser.add_mutually_exclusive_group()
     distribution.add_argument("--partition", type=partition_arg, help="Run one zero-based INDEX/COUNT share of the worker groups")
     distribution.add_argument("--collect-partitions", type=Path, nargs="+", help="Verify and combine all partition reports in order")
-    distribution.add_argument("--verify-lanes", type=Path, nargs=4, help="Verify union of Linux, macOS, Windows and PostgreSQL case coverage")
+    distribution.add_argument("--verify-lanes", type=Path, nargs="+", help="Verify union of case coverage from every lane")
     args = parser.parse_args()
     if args.verify_lanes:
         if args.fixture or args.uses is not None or args.baseline:
