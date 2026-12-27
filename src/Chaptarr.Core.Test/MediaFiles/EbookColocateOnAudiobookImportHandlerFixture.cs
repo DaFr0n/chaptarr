@@ -200,6 +200,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
             }
 
+            public void CompleteCalibreImport(LocalBook localBook)
+            {
+            }
+
             public bool RollbackCalibreImport(LocalBook localBook) => false;
         }
 

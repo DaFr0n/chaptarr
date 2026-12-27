@@ -156,6 +156,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
             }
 
+            public void CompleteCalibreImport(NzbDrone.Core.Parser.Model.LocalBook localBook)
+            {
+            }
+
             public bool RollbackCalibreImport(NzbDrone.Core.Parser.Model.LocalBook localBook) => false;
         }
 

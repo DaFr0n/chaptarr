@@ -86,6 +86,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                     case nameof(ICalibreProxy.DeleteBook):
                         _deletedCalibreBook = ((BookFile)a[0]).CalibreId;
                         return null;
+                    case nameof(ICalibreProxy.AddFormat):
+                        return null;
                     case nameof(ICalibreProxy.RemoveFormats):
                         _removedFormats.AddRange((IEnumerable<string>)a[1]);
                         return null;
@@ -113,7 +115,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                 nameof(IDiskProvider.FileExists) => File.Exists((string)a[0]),
                 nameof(IDiskProvider.GetFileSize) => new FileInfo((string)a[0]).Length,
                 nameof(IDiskProvider.DeleteFile) => Delete((string)a[0]),
-                nameof(IDiskProvider.CreateFolder) => Directory.CreateDirectory((string)a[0]),
                 nameof(IDiskProvider.CopyFile) => Copy((string)a[0], (string)a[1]),
                 _ => throw new AssertionException($"Calibre imports must not touch the disk directly: {m.Name}")
             });
@@ -162,11 +163,14 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void move_should_add_ebook_to_calibre_and_remove_the_download()
+        public void move_should_add_ebook_to_calibre_and_remove_the_download_once_committed()
         {
             var (bookFile, localBook) = CreateImport();
+            var service = CreateService(CreateCalibre());
 
-            var result = CreateService(CreateCalibre()).MoveBookFile(bookFile, localBook);
+            var result = service.MoveBookFile(bookFile, localBook);
+            Assert.That(File.Exists(_downloadPath), Is.True, "The download is the only safe copy until the database commit");
+            service.CompleteCalibreImport(localBook);
 
             Assert.That(_calibreCalls, Does.Contain(nameof(ICalibreProxy.AddAndConvert)));
             Assert.That(result.Path, Is.EqualTo(_calibreFilePath));
@@ -182,7 +186,10 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             var (bookFile, localBook) = CreateImport();
 
-            var result = CreateService(CreateCalibre()).CopyBookFile(bookFile, localBook);
+            var service = CreateService(CreateCalibre());
+
+            var result = service.CopyBookFile(bookFile, localBook);
+            service.CompleteCalibreImport(localBook);
 
             Assert.That(result.Path, Is.EqualTo(_calibreFilePath));
             Assert.That(_deletedFiles, Is.Empty);
@@ -244,16 +251,15 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void rollback_after_a_failed_commit_restores_the_download_and_removes_the_new_calibre_book()
+        public void rollback_after_a_failed_commit_keeps_the_download_and_removes_the_new_calibre_book()
         {
             var (bookFile, localBook) = CreateImport();
             var service = CreateService(CreateCalibre());
             service.MoveBookFile(bookFile, localBook);
-            Assert.That(File.Exists(_downloadPath), Is.False);
 
             Assert.That(service.RollbackCalibreImport(localBook), Is.True);
 
-            Assert.That(File.ReadAllText(_downloadPath), Is.EqualTo("epub"), "The download is restored before Calibre's copy goes");
+            Assert.That(File.ReadAllText(_downloadPath), Is.EqualTo("epub"));
             Assert.That(_deletedCalibreBook, Is.EqualTo(12));
             Assert.That(localBook.CalibreImport, Is.Null);
             Assert.That(service.RollbackCalibreImport(localBook), Is.False, "Rollback runs once");

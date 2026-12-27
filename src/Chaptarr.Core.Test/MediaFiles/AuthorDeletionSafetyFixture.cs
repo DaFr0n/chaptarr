@@ -125,7 +125,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                     switch (m.Name)
                     {
                         case nameof(IMediaFileService.GetFilePathOwnership): return Files.ToList();
-                        case nameof(IMediaFileService.GetFilesWithBasePath): return Files.Where(file => ((string)a[0]).IsParentPath(file.Path)).ToList();
                         case nameof(IMediaFileService.Update): return a[0];
                         case nameof(IMediaFileService.Get): return Files.Where(file => ((IEnumerable<int>)a[0]).Contains(file.Id)).ToList();
                         case nameof(IMediaFileService.GetFilesByBooks):
@@ -201,14 +200,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                         if (FailCalibre || (int)a[0] == FailCalibreId) throw new IOException("Synthetic Calibre failure");
                         RemovedFormats.Add(((int)a[0], ((IEnumerable<string>)a[1]).ToList()));
                         return null;
-                    }
-                    if (m.Name == nameof(ICalibreProxy.GetBook))
-                    {
-                        return new CalibreBook
-                        {
-                            Id = (int)a[0],
-                            Formats = new Dictionary<string, CalibreBookFormat> { { "epub", new CalibreBookFormat() }, { "azw3", new CalibreBookFormat() } }
-                        };
                     }
                     if (m.Name != nameof(ICalibreProxy.DeleteBooks)) throw new NotImplementedException(m.Name);
                     CalibreCalls.Add((((List<BookFile>)a[0]).ToList(), (CalibreSettings)a[1]));
@@ -777,20 +768,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(s.Events.Published, Is.Empty);
                 Assert.That(s.ExcludedAuthorBatches, Is.Empty);
             });
-        }
-
-        [Test]
-        public void scoped_calibre_delete_also_removes_formats_converted_from_the_last_tracked_ebook()
-        {
-            using var s = new Sandbox();
-            s.Root("calibre", true).CalibreSettings.OutputFormat = "azw3";
-            var author = s.Author(@"calibre\Frank Herbert");
-            author.GoodreadsAuthorId = "gr:58";
-            s.Track(author, @"calibre\Frank Herbert\Dune.epub", 7);
-            s.Service.DeleteAuthors(new List<int> { author.Id }, true, mediaType: BookMediaType.Ebook);
-            Assert.That(s.RemovedFormats, Has.Count.EqualTo(1));
-            Assert.That(s.RemovedFormats[0].Id, Is.EqualTo(7));
-            Assert.That(s.RemovedFormats[0].Formats, Is.EquivalentTo(new[] { "EPUB", "AZW3" }));
         }
 
         [Test]

@@ -11,6 +11,7 @@ using NzbDrone.Common.Disk;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.MediaFiles;
@@ -166,6 +167,12 @@ namespace NzbDrone.Core.RootFolders
                 rootFolder.SetEbookSettings(WithCreationDefaults(rootFolder.GetEbookSettings()));
             }
 
+            if (rootFolder.IsCalibreLibrary)
+            {
+                // Files kept from an earlier root folder at this path may carry another library's ids.
+                _rootFolderRepository.ClearCalibreIds(rootFolder.Path);
+            }
+
             _rootFolderRepository.Insert(rootFolder);
 
             _logger.Info($"Successfully inserted root folder '{rootFolder.Path}' with type {rootFolder.FolderType}");
@@ -194,27 +201,27 @@ namespace NzbDrone.Core.RootFolders
 
             var previous = rootFolder.Id > 0 ? _rootFolderRepository.Get(rootFolder.Id) : null;
             var wasCalibreLibrary = previous?.IsCalibreLibrary == true;
-            var previousLibrary = previous?.CalibreSettings?.Library ?? string.Empty;
 
-            _rootFolderRepository.Update(rootFolder);
+            // A changed address may be another server, whose library can have the same name.
+            var leavesLibrary = wasCalibreLibrary && (!rootFolder.IsCalibreLibrary ||
+                CalibreLibraryIdentity.GetKey(previous.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings));
 
-            GetDetails(rootFolder);
+            if (leavesLibrary)
+            {
+                _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
+            }
+            else
+            {
+                _rootFolderRepository.Update(rootFolder);
+            }
 
-            // Existing files only gain their Calibre ids when the library is rescanned.
-            if (rootFolder.IsCalibreLibrary && !wasCalibreLibrary)
+            // Scans link existing files to their Calibre books. Queue it before the disk details, which can fail.
+            if (rootFolder.IsCalibreLibrary && (!wasCalibreLibrary || leavesLibrary))
             {
                 _commandQueueManager.Push(new RescanFoldersCommand(new List<string> { rootFolder.Path }, FilterFilesType.None, null, true));
             }
-            else if (wasCalibreLibrary && !rootFolder.IsCalibreLibrary)
-            {
-                // Files keep their Calibre ids otherwise, which would block renaming and organizing.
-                _commandQueueManager.Push(new ClearCalibreIdsCommand(rootFolder.Path));
-            }
-            else if (wasCalibreLibrary && previousLibrary != (rootFolder.CalibreSettings?.Library ?? string.Empty))
-            {
-                // Calibre ids are only valid in their own library; there they would name other books.
-                _commandQueueManager.Push(new ClearCalibreIdsCommand(rootFolder.Path, libraryChanged: true));
-            }
+
+            GetDetails(rootFolder);
 
             return rootFolder;
         }

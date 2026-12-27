@@ -27,6 +27,12 @@ namespace Chaptarr.Core.Test.MediaFiles
     [NonParallelizable]
     public class CalibreScanLinkFixture
     {
+        // Set by a test that changes the root folder during a scan.
+        private static RootFolder _current;
+
+        [SetUp]
+        public void SetUp() => _current = null;
+
         private static object Default(Type type) => type == typeof(void) || !type.IsValueType ? null : Activator.CreateInstance(type);
 
         private static void Set(object target, string name, object value) =>
@@ -88,13 +94,18 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                     Dictionary<string, int> Scan(Func<List<int>, List<CalibreBook>> calibreBooks)
                     {
-                        var calibre = Proxy<ICalibreProxy>((m, a) => m.Name == nameof(ICalibreProxy.GetBooks)
-                            ? calibreBooks((List<int>)a[0])
-                            : throw new AssertionException(m.Name));
+                        var unexpected = new List<string>();
+                        var calibre = Proxy<ICalibreProxy>((m, a) =>
+                        {
+                            if (m.Name == nameof(ICalibreProxy.GetBooks)) return calibreBooks((List<int>)a[0]);
+                            unexpected.Add(m.Name);
+                            return null;
+                        });
                         new DiskScanService(null, disk, calibre, media, null, queue, Proxy<IImportOrchestrator>((_, a) => Stage(a)),
-                            Proxy<IAuthorService>((_, _) => new List<Author>()), Proxy<IRootFolderService>((_, _) => root),
+                            Proxy<IAuthorService>((_, _) => new List<Author>()), Proxy<IRootFolderService>((_, _) => _current ?? root),
                             new MediaFileTableCleanupService(media, disk, logger), Proxy<IManageCommandQueue>((m, _) => Default(m.ReturnType)), events, logger)
                             .Scan(new List<string> { library }, FilterFilesType.Known);
+                        Assert.That(unexpected, Is.Empty);
                         return rows.All().ToDictionary(x => Path.GetFileName(x.Path), x => x.CalibreId);
                     }
 
@@ -171,13 +182,34 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void ids_from_the_previous_library_are_dropped_when_it_changes_during_the_lookup()
+        {
+            Run(false, true, (library, track, scan) =>
+            {
+                var epub = Write(library, "Sample Book (12)", "Sample.epub");
+
+                Assert.That(scan(_ =>
+                {
+                    _current = new RootFolder { Path = library, IsCalibreLibrary = true, CalibreSettings = new CalibreSettings { Host = "localhost", Library = "other" } };
+                    return new List<CalibreBook> { Book(12, epub) };
+                }).Values, Is.All.EqualTo(0));
+            });
+        }
+
+        [Test]
         public void ordinary_root_folder_never_asks_calibre()
         {
             Run(false, false, (library, track, scan) =>
             {
                 Write(library, "Sample Book (12)", "Sample.epub");
 
-                Assert.That(scan(_ => throw new AssertionException("Not a Calibre library")).Values, Is.All.EqualTo(0));
+                var lookups = 0;
+                Assert.That(scan(_ =>
+                {
+                    lookups++;
+                    return new List<CalibreBook>();
+                }).Values, Is.All.EqualTo(0));
+                Assert.That(lookups, Is.Zero, "The scan logs a failed lookup, so a thrown assertion would be hidden");
             });
         }
     }

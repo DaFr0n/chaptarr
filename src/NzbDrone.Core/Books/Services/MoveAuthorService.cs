@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NLog;
 using NzbDrone.Common;
 using NzbDrone.Common.Disk;
@@ -12,6 +13,7 @@ using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Organizer;
+using NzbDrone.Core.RootFolders;
 
 namespace NzbDrone.Core.Books
 {
@@ -22,6 +24,7 @@ namespace NzbDrone.Core.Books
         private readonly IDiskProvider _diskProvider;
         private readonly IRootFolderWatchingService _rootFolderWatchingService;
         private readonly IDiskTransferService _diskTransferService;
+        private readonly IRootFolderService _rootFolderService;
         private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
 
@@ -30,6 +33,7 @@ namespace NzbDrone.Core.Books
                                  IDiskProvider diskProvider,
                                  IRootFolderWatchingService rootFolderWatchingService,
                                  IDiskTransferService diskTransferService,
+                                 IRootFolderService rootFolderService,
                                  IEventAggregator eventAggregator,
                                  Logger logger)
         {
@@ -38,6 +42,7 @@ namespace NzbDrone.Core.Books
             _diskProvider = diskProvider;
             _rootFolderWatchingService = rootFolderWatchingService;
             _diskTransferService = diskTransferService;
+            _rootFolderService = rootFolderService;
             _eventAggregator = eventAggregator;
             _logger = logger;
         }
@@ -62,6 +67,14 @@ namespace NzbDrone.Core.Books
             if (sourcePath.PathEquals(destinationPath))
             {
                 _logger.ProgressInfo("{0} is already in the specified location '{1}'.", author, destinationPath);
+                return false;
+            }
+
+            // The move was allowed when it was requested, but a root folder can become a Calibre library while it waits.
+            if (_rootFolderService.All().Any(root => root.IsCalibreLibrary && (root.Path.IsParentPath(sourcePath) || root.Path.IsParentPath(destinationPath))))
+            {
+                _logger.Error("Not moving author from '{0}' to '{1}': files cannot be moved into or out of a Calibre library", sourcePath, destinationPath);
+                RevertPathIfNeeded(author.Id, sourcePath, destinationPath, mediaType, change);
                 return false;
             }
 

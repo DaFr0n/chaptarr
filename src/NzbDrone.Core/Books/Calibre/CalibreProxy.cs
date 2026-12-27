@@ -19,9 +19,13 @@ using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Common.Serializer;
 using NzbDrone.Core.Configuration;
+using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.MediaCover;
 using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.Messaging;
+using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.RemotePathMappings;
+using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Books.Calibre
@@ -35,6 +39,7 @@ namespace NzbDrone.Core.Books.Calibre
 
     public interface ICalibreProxy
     {
+        void AddFormat(BookFile file, CalibreSettings settings);
         BookFile AddAndConvert(BookFile file, CalibreSettings settings);
         void DeleteBook(BookFile book, CalibreSettings settings);
         void DeleteBooks(List<BookFile> books, CalibreSettings settings);
@@ -46,7 +51,7 @@ namespace NzbDrone.Core.Books.Calibre
         void Test(CalibreSettings settings);
     }
 
-    public class CalibreProxy : ICalibreProxy
+    public class CalibreProxy : ICalibreProxy, IHandle<ModelEvent<RootFolder>>
     {
         public const int PageSize = 750;
 
@@ -60,6 +65,7 @@ namespace NzbDrone.Core.Books.Calibre
         private readonly ICalibreLibraryGate _libraryGate;
         private readonly Logger _logger;
         private readonly ICached<CalibreBook> _bookCache;
+        private int _bookCacheVersion;
 
         public CalibreProxy(IHttpClient httpClient,
                             IMapCoversToLocal mediaCoverService,
@@ -179,6 +185,14 @@ namespace NzbDrone.Core.Books.Calibre
             }
         }
 
+        [EventHandleOrder(EventHandleOrder.First)]
+        public void Handle(ModelEvent<RootFolder> message)
+        {
+            // Scans copy ids from this cache, and a changed root folder may use another library.
+            Interlocked.Increment(ref _bookCacheVersion);
+            _bookCache.Clear();
+        }
+
         public void DeleteBook(BookFile book, CalibreSettings settings)
         {
             var request = GetBuilder($"cdb/delete-books/{book.CalibreId}/{settings.Library}", settings).Build();
@@ -194,7 +208,7 @@ namespace NzbDrone.Core.Books.Calibre
             _httpClient.Post(request);
         }
 
-        private void AddFormat(BookFile file, CalibreSettings settings)
+        public void AddFormat(BookFile file, CalibreSettings settings)
         {
             var format = Path.GetExtension(file.Path);
             var bookData = Convert.ToBase64String(File.ReadAllBytes(file.Path));
@@ -640,6 +654,7 @@ namespace NzbDrone.Core.Books.Calibre
         public List<string> GetAllBookFilePaths(CalibreSettings settings)
         {
             var timer = Stopwatch.StartNew();
+            var cacheVersion = Volatile.Read(ref _bookCacheVersion);
             var pageIndex = 0;
             string Stage() => pageIndex == 0 ? "the ID snapshot" : $"book page {pageIndex}";
             var bookCount = 0;
@@ -659,7 +674,8 @@ namespace NzbDrone.Core.Books.Calibre
                         if (localPath == null) continue;
                         result.Add(localPath);
                         // The scan importer consumes this identity cache until scans resolve Calibre IDs themselves.
-                        _bookCache.Set(localPath, book);
+                        // A root folder changed during this read may no longer use this library.
+                        if (cacheVersion == Volatile.Read(ref _bookCacheVersion)) _bookCache.Set(localPath, book);
                     }
                 }
                 completed = true;

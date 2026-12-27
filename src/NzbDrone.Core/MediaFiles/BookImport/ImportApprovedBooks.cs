@@ -1799,7 +1799,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         foreach (var oldFile in filesToReplace)
                         {
                             // Preserve CalibreId from the replaced file when applicable.
-                            if (bookFile.CalibreId == 0 && oldFile.CalibreId != 0)
+                            // Another root folder can be another Calibre library, where the id is another book.
+                            if (bookFile.CalibreId == 0 && oldFile.CalibreId != 0 &&
+                                author.GetRootFolderForQuality(localBook.Quality.Quality) is { Length: > 0 } calibreRoot && calibreRoot.IsParentPath(oldFile.Path))
                             {
                                 bookFile.CalibreId = oldFile.CalibreId;
                             }
@@ -3541,6 +3543,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
             foreach (var commit in pendingFileCommits ?? Enumerable.Empty<PendingFileCommit>())
             {
+                if (commit.LocalBook?.CalibreImport != null)
+                {
+                    _bookFileMover.CompleteCalibreImport(commit.LocalBook);
+                }
+
                 foreach (var (oldFile, backupPath) in commit.StagedReplacements)
                 {
                     // Calibre keeps a stale format entry unless the replaced format is removed there too.

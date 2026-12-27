@@ -112,8 +112,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 foreach (var format in changes["removed_formats"] as JArray ?? new JArray())
                 {
                     var key = ((string)format).ToLowerInvariant();
-                    File.Delete(_calibre[id][key]);
-                    _calibre[id].Remove(key);
+                    if (_calibre[id].Remove(key, out var removed)) File.Delete(removed);
                 }
 
                 foreach (var format in changes["added_formats"] as JArray ?? new JArray())
@@ -170,8 +169,10 @@ namespace Chaptarr.Core.Test.MediaFiles
         public void new_ebook_is_stored_once_in_calibre_with_its_tags()
         {
             var (file, local) = CreateImport();
+            var service = CreateService();
 
-            var result = CreateService().MoveBookFile(file, local);
+            var result = service.MoveBookFile(file, local);
+            service.CompleteCalibreImport(local);
 
             Assert.That(_calibre.Keys, Is.EqualTo(new[] { 12 }));
             Assert.That(result.CalibreId, Is.EqualTo(12));
@@ -246,7 +247,35 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void failed_database_commit_restores_the_download_and_removes_the_calibre_book()
+        public void failed_upgrade_puts_back_a_format_calibre_already_had()
+        {
+            Store(ExistingId, "mobi", Encoding.UTF8.GetBytes("tracked mobi"));
+            Store(ExistingId, "epub", Encoding.UTF8.GetBytes("epub added in calibre"));
+            _root.CalibreSettings.OutputFormat = "azw3";
+            _metadataFailure = "server-error";
+            var (file, local) = CreateImport(ExistingId);
+
+            Assert.Catch(() => CreateService().MoveBookFile(file, local));
+
+            Assert.That(_calibre[ExistingId].Keys, Is.EquivalentTo(new[] { "mobi", "epub" }));
+            Assert.That(File.ReadAllText(_calibre[ExistingId]["epub"]), Is.EqualTo("epub added in calibre"));
+        }
+
+        [Test]
+        public void replaced_file_in_another_library_is_not_taken_for_the_same_book()
+        {
+            // Both libraries use id 40, but only the old one is this root folder.
+            Store(ExistingId, "epub", Encoding.UTF8.GetBytes("old epub"));
+            var replaced = new BookFile { Path = _calibre[ExistingId]["epub"], CalibreId = ExistingId };
+            var elsewhere = new BookFile { Path = Path.Combine(_directory, "other", "Dune.epub"), CalibreId = ExistingId };
+
+            CreateService().RemoveReplacedCalibreFormat(replaced, elsewhere);
+
+            Assert.That(_calibre[ExistingId].Keys, Is.Empty);
+        }
+
+        [Test]
+        public void failed_database_commit_keeps_the_download_and_removes_the_calibre_book()
         {
             var (file, local) = CreateImport();
             var service = CreateService();

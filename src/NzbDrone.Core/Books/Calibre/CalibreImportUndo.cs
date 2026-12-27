@@ -1,7 +1,9 @@
+using System.Collections.Generic;
+
 namespace NzbDrone.Core.Books.Calibre
 {
-    // What one import changed in a Calibre library, so a failed import can be undone
-    // instead of leaving a half-added or orphaned Calibre entry behind.
+    // What one import changed in a Calibre library. It is undone when the import fails, and
+    // completed once the database holds the new file.
     public class CalibreImportUndo
     {
         public CalibreSettings Settings { get; set; }
@@ -10,12 +12,14 @@ namespace NzbDrone.Core.Books.Calibre
         // The import created this Calibre book; undoing deletes the whole book.
         public bool CreatedBook { get; set; }
 
-        // Upper-case format the import added to an existing book; null when that format
-        // already existed (Calibre replaced it in place, so it must not be removed).
-        public string AddedFormat { get; set; }
+        // Formats an existing book did not have before the import, conversions included.
+        public List<string> AddedFormats { get; set; } = new List<string>();
 
+        // Copy of a format the import replaced in place, put back when the import is undone.
+        public string ReplacedFormatBackup { get; set; }
+
+        // The download stays until the database holds the new file, so no failure can lose it.
         public string SourcePath { get; set; }
-        public string StoredPath { get; set; }
-        public bool SourceDeleted { get; set; }
+        public bool DeleteSource { get; set; }
     }
 }

@@ -184,7 +184,7 @@ namespace NzbDrone.Core.MediaFiles
                     // Reconcile inventory after all matching/apply work: every still-existing supported file seen
                     // under the root must have exactly one mapped or EditionId=0 BookFile row.
                     EnsureScannedFilesVisible(result, includeReportedReasons: true);
-                    LinkCalibreFiles(folder, rootFolder);
+                    LinkCalibreFiles(folder, rootFolder, cancellationToken);
                     if (result.CleanupSafe)
                         scannedAuthorIds.UnionWith(result.StagingResults.Where(item => item.AuthorId > 0).Select(item => item.AuthorId.Value));
                     LogMemorySnapshot("Disk scan folder after inventory reconciliation {0}/{1}: {2}", processedFolders + 1, folders.Count, folder);
@@ -377,7 +377,7 @@ namespace NzbDrone.Core.MediaFiles
                         folder);
 
                     EnsureScannedFilesVisible(result, includeReportedReasons: true);
-                    LinkCalibreFiles(folder, rootFolder);
+                    LinkCalibreFiles(folder, rootFolder, cancellationToken);
                     LogMemorySnapshot("Specific-file scan after inventory reconciliation ({0}/{1}, {2} seen, '{3}')",
                         processedFolders,
                         filesByFolder.Count,
@@ -602,7 +602,7 @@ namespace NzbDrone.Core.MediaFiles
         // Files a scan finds in a Calibre library, such as a copy Calibre converted, need their Calibre
         // book id, or they can be neither tagged nor deleted through Calibre. The folder name only
         // suggests the id; Calibre must confirm that the book holds this exact file.
-        private void LinkCalibreFiles(string folder, RootFolder rootFolder)
+        private void LinkCalibreFiles(string folder, RootFolder rootFolder, CancellationToken cancellationToken)
         {
             if (rootFolder?.IsCalibreLibrary != true || rootFolder.CalibreSettings == null)
             {
@@ -628,6 +628,7 @@ namespace NzbDrone.Core.MediaFiles
                 var idsByPath = new Dictionary<string, int>(PathEqualityComparer.Instance);
                 foreach (var page in unlinked.Select(item => item.BookId).Distinct().Chunk(CalibreProxy.PageSize))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     foreach (var book in _calibre.GetBooks(page.ToList(), rootFolder.CalibreSettings))
                     {
                         foreach (var format in book.Formats?.Values.Where(format => format?.Path.IsNotNullOrWhiteSpace() == true) ?? Enumerable.Empty<CalibreBookFormat>())
@@ -640,6 +641,15 @@ namespace NzbDrone.Core.MediaFiles
                 var confirmed = unlinked.Where(item => idsByPath.ContainsKey(item.File.Path)).Select(item => item.File.Id).ToList();
                 if (confirmed.Count == 0)
                 {
+                    return;
+                }
+
+                // The library may have been changed while Calibre answered.
+                var current = _rootFolderService.GetBestRootFolder(folder);
+                if (current?.IsCalibreLibrary != true ||
+                    CalibreLibraryIdentity.GetKey(current.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings))
+                {
+                    _logger.Debug("[DISK-SCAN] Calibre library changed while linking files in {0}; the next scan links them", folder);
                     return;
                 }
 

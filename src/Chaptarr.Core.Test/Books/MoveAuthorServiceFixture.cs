@@ -56,6 +56,7 @@ namespace Chaptarr.Core.Test.Books
             public bool FailCleanup { get; set; }
             public Action BeforeCleanup { get; set; } = () => { };
             public Events Events { get; } = new();
+            public List<RootFolder> Roots { get; } = new();
             public MoveAuthorService Service { get; }
             public string P(string path) => Path.Combine(Temp, path.AsOsAgnostic());
 
@@ -117,7 +118,8 @@ namespace Chaptarr.Core.Test.Books
                     m.Name == nameof(IBuildFileNames.GetAuthorFolder) ? "Author" : throw new NotImplementedException(m.Name));
                 var watcher = AuthorDeletionSafetyFixture.Proxy<IRootFolderWatchingService>((m, a) => null);
                 Service = new MoveAuthorService(authors, names, disk, watcher,
-                    new DiskTransferService(disk, logger), Events, logger);
+                    new DiskTransferService(disk, logger),
+                    AuthorDeletionSafetyFixture.Proxy<IRootFolderService>((m, a) => Roots), Events, logger);
             }
 
             public BookFile Track(string name)
@@ -223,6 +225,27 @@ namespace Chaptarr.Core.Test.Books
             {
                 Assert.That(media == "ebook" ? s.Author.AudiobookPath : s.Author.EbookPath, Is.EqualTo(s.P("opposite")));
             }
+        }
+
+        [TestCase("old")]
+        [TestCase("new")]
+        public void queued_move_stops_when_a_root_folder_became_a_calibre_library(string calibreRoot)
+        {
+            using var s = new Sandbox("ebook");
+            var file = s.Track("Dune.epub");
+            var original = file.Path;
+            var move = AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, new List<RootFolder>
+            {
+                new() { Path = s.P("old"), FolderType = FolderType.Ebook },
+                new() { Path = s.P("new"), FolderType = FolderType.Ebook }
+            }, true).Single();
+            s.Roots.Add(new RootFolder { Path = s.P(calibreRoot), IsCalibreLibrary = true });
+
+            s.Service.Execute(move);
+
+            Assert.That(File.Exists(original), Is.True);
+            Assert.That(s.Events.Moves, Is.Zero);
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source));
         }
 
         [TestCase(true, false)]
